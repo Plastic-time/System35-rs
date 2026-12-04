@@ -1,0 +1,15 @@
+[package]
+name = "system35-core"
+description = "AliceSoft System 3.5 archives, scenarios and VM. Standard library only, no hardware access."
+license.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# system35-core stays dependency-free. Windows, rendering, audio and media
+# decoding that needs the platform belong to host crates.
+[dependencies]

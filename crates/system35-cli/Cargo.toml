@@ -1,0 +1,16 @@
+[package]
+name = "system35-cli"
+description = "Command-line tools for inspecting AliceSoft System 3.5 game files."
+license.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "system35"
+path = "src/main.rs"
+
