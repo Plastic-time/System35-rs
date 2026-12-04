@@ -1,0 +1,579 @@
+use system35_core::sco::{
+    ErrorKind, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page, Token,
+    expand_message,
+};
+
+fn fixture(body: &[u8]) -> Vec<u8> {
+    let mut page = b"S350".to_vec();
+    page.extend_from_slice(&32u32.to_le_bytes());
+    page.extend_from_slice(&(32u32 + body.len() as u32).to_le_bytes());
+    page.extend_from_slice(&7u32.to_le_bytes());
+    page.extend_from_slice(&9u16.to_le_bytes());
+    page.extend_from_slice(b"SYNTH.ADV");
+    page.resize(32, 0);
+    page.extend_from_slice(body);
+    page
+}
+
+fn roundtrip(body: &[u8]) -> Page<'static> {
+    // Tests deliberately keep their small synthetic buffers for field inspection.
+    let bytes = Box::leak(fixture(body).into_boxed_slice());
+    let page = Page::decode(bytes).unwrap();
+    assert_eq!(page.encode().unwrap(), bytes);
+    page
+}
+
+fn command<'a, 'b>(page: &'a Page<'b>, index: usize) -> (&'a [u8], &'a [Operand<'b>]) {
+    let InstructionKind::Command { opcode, operands } = &page.instructions[index].kind else {
+        panic!("expected command");
+    };
+    (opcode.bytes(), operands)
+}
+
+#[test]
+fn header_retains_observed_fields_name_and_padding() {
+    let mut bytes = fixture(b"AR");
+    bytes[31] = 0xa5;
+    let page = Page::decode(&bytes).unwrap();
+    assert_eq!(page.header.magic, *b"S350");
+    assert_eq!(
+        (
+            page.header.header_size,
+            page.header.file_size,
+            page.header.page_id
+        ),
+        (32, 34, 7)
+    );
+    assert_eq!(page.header.name, b"SYNTH.ADV");
+    assert_eq!(page.header.padding, b"\0\0\0\0\xa5");
+    assert_eq!(page.encode().unwrap(), bytes);
+    let mut longest = fixture(b"A");
+    longest[16..18].copy_from_slice(&14u16.to_le_bytes());
+    longest[18..32].copy_from_slice(b"SYNTHETIC1.ADV");
+    assert_eq!(Page::decode(&longest).unwrap().encode().unwrap(), longest);
+    longest[16..18].copy_from_slice(&15u16.to_le_bytes());
+    assert!(matches!(
+        Page::decode(&longest).unwrap_err().kind,
+        ErrorKind::InvalidHeader(_)
+    ));
+}
+
+#[test]
+fn expressions_decode_all_native_operators_and_preserve_widths() {
+    for byte in 0x74..=0x7e {
+        let page = roundtrip(&[b'!', 0xc0, 0x01, 0x40, 0x00, 0x01, byte, 0x7f]);
+        let (_, args) = command(&page, 0);
+        let Operand::Variable(var) = args[0] else {
+            panic!()
+        };
+        assert_eq!(var.index, 1);
+        assert!(var.wide);
+        let Operand::Expression(expr) = &args[1] else {
+            panic!()
+        };
+        assert_eq!(
+            expr.tokens[0],
+            Token::Integer {
+                value: 0,
+                encoding: IntegerEncoding::Byte
+            }
+        );
+        assert_eq!(
+            expr.tokens[1],
+            Token::Integer {
+                value: 1,
+                encoding: IntegerEncoding::Word
+            }
+        );
+        assert!(matches!(expr.tokens[2], Token::Operator(_)));
+    }
+    roundtrip(b"!\x80\x80\xc0\x40\x79\x7f");
+    roundtrip(b"!\x80\x3f\xff\x7f");
+}
+
+#[test]
+fn native_references_preserve_mask_encoding_and_unchecked_suffix() {
+    let page = roundtrip(b"DR\x01\x55DR\x40\x02\x00!\x03\x41\x7f");
+    let (_, args) = command(&page, 0);
+    let Operand::Variable(var) = args[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (var.index, var.wide, var.high_bit, var.suffix),
+        (1, false, false, Some(0x55))
+    );
+    let (_, args) = command(&page, 1);
+    let Operand::Variable(var) = args[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (var.index, var.wide, var.high_bit, var.suffix),
+        (2, true, false, Some(0))
+    );
+    let (_, args) = command(&page, 2);
+    let Operand::Variable(var) = args[0] else {
+        panic!()
+    };
+    assert_eq!((var.index, var.suffix), (3, None));
+}
+
+#[test]
+fn labels_page_calls_branches_and_short_skips_have_exact_boundaries() {
+    let mut body = b"{\x40\x7f".to_vec();
+    body.extend_from_slice(&39u32.to_le_bytes());
+    body.extend_from_slice(b"}\x40\x7f\x01R%\x40\x7f&\x41\x7f");
+    body.push(b'@');
+    body.extend_from_slice(&39u32.to_le_bytes());
+    body.push(b'\\');
+    body.extend_from_slice(&0u32.to_le_bytes());
+    let page = roundtrip(&body);
+    assert_eq!(page.instructions.len(), 7);
+    assert_eq!(command(&page, 1).0, b"}");
+    assert_eq!(command(&page, 3).0, b"%");
+    assert_eq!(command(&page, 4).0, b"&");
+}
+
+#[test]
+fn choice_state_keeps_commands_inside_choice_labels() {
+    let mut body = vec![b'$'];
+    body.extend_from_slice(&46u32.to_le_bytes());
+    body.extend_from_slice(b"\x82\xa0H\x02\x41\x7f\xa1$]\\\0\0\0\0");
+    let page = roundtrip(&body);
+    assert!(matches!(
+        page.instructions[1].kind,
+        InstructionKind::Message {
+            choice: true,
+            bytes: b"\x82\xa0"
+        }
+    ));
+    assert_eq!(command(&page, 2).0, b"H");
+    assert!(matches!(
+        page.instructions[3].kind,
+        InstructionKind::Message { choice: true, .. }
+    ));
+    assert_eq!(command(&page, 4).0, b"$");
+    assert_eq!(command(&page, 5).0, b"]");
+}
+
+#[test]
+fn colon_strings_respect_native_double_byte_width() {
+    let page = roundtrip(b"MS\x41\x7f\x81\x3a:MTASCII:MI\x41\x7f");
+    let (_, args) = command(&page, 0);
+    assert_eq!(args[1], Operand::String(b"\x81\x3a"));
+    let (_, args) = command(&page, 1);
+    assert_eq!(args, &[Operand::String(b"ASCII")]);
+    assert_eq!(command(&page, 2).0, b"MI");
+}
+
+#[test]
+fn runtime_dependent_operands_have_a_common_unambiguous_shape() {
+    roundtrip(b"O\x40\x7f\x41\x42\x79\x7f");
+    roundtrip(b"O\x41\x7f\xc0\x42\x7f");
+    roundtrip(b"O\x80\x7f\xc0\x42\x7fSV\x80\x7f\x81\x7f");
+    for mode in 0x40..=0x43 {
+        roundtrip(&[b'S', b'V', mode, 0x7f, 0x41, 0x42, 0x79, 0x7f]);
+    }
+    roundtrip(b"SV\x44\x7f\xc0\x42\x7f");
+    roundtrip(b"O\x41\x41\x7a\x7f\x41\x42\x79\x7f");
+    roundtrip(b"SV\x41\x41\x79\x7f\x41\x42\x79\x7f");
+    let bytes = fixture(b"O\x80\x7f\x41\x7fA");
+    let error = Page::decode(&bytes).unwrap_err();
+    assert_eq!(
+        error.kind,
+        ErrorKind::InvalidOperand("runtime-dependent operand layout")
+    );
+    for opcode in [b"O".as_slice(), b"SV"] {
+        for second in [b"\x01\x7fA".as_slice(), b"\x80\x41A"] {
+            let mut body = opcode.to_vec();
+            body.extend_from_slice(b"\x80\x7f");
+            body.extend_from_slice(second);
+            assert_eq!(
+                Page::decode(&fixture(&body)).unwrap_err().kind,
+                ErrorKind::InvalidOperand("runtime-dependent operand layout")
+            );
+        }
+    }
+}
+
+#[test]
+fn forward_and_backward_labels_split_messages_at_character_boundaries() {
+    for (message, target) in [(b"\xa1\xa2".as_slice(), 33u32), (b"\x82\xa0\x82\xa2", 34)] {
+        let mut body = message.to_vec();
+        body.push(b'@');
+        body.extend_from_slice(&target.to_le_bytes());
+        let page = roundtrip(&body);
+        assert_eq!(page.instructions.len(), 3);
+        assert_eq!(page.instructions[1].offset, target);
+    }
+    let mut body = vec![b'@'];
+    body.extend_from_slice(&38u32.to_le_bytes());
+    body.extend_from_slice(b"\xa1\xa2R");
+    let page = roundtrip(&body);
+    assert_eq!(page.instructions[2].offset, 38);
+    let mut body = b"\x82\xa0\x82\xa2@".to_vec();
+    body.extend_from_slice(&33u32.to_le_bytes());
+    assert_eq!(
+        Page::decode(&fixture(&body)).unwrap_err().kind,
+        ErrorKind::ConflictingTarget(33)
+    );
+}
+
+#[test]
+fn layout_constant_folding_uses_native_u16_arithmetic() {
+    for (expression, expected) in [
+        (
+            b"\x3f\xff\x3f\xff\x79\x3f\xff\x79\x3f\xff\x79\x73\x79\x7f".as_slice(),
+            65535,
+        ),
+        (b"\x3f\xff\x3f\xff\x77\x7f", 65535),
+        (b"\x41\x42\x7a\x7f", 0),
+        (b"\x42\x40\x78\x7f", 0),
+        (b"\x43\x42\x78\x7f", 1),
+        (b"\x42\x43\x74\x7f", 2),
+        (b"\x42\x43\x75\x7f", 3),
+        (b"\x42\x43\x76\x7f", 1),
+        (b"\x42\x43\x7b\x7f", 0),
+        (b"\x42\x43\x7c\x7f", 1),
+        (b"\x42\x43\x7d\x7f", 0),
+        (b"\x42\x43\x7e\x7f", 1),
+    ] {
+        let mut body = vec![b'X'];
+        body.extend_from_slice(expression);
+        let page = roundtrip(&body);
+        let (_, operands) = command(&page, 0);
+        let Operand::Expression(expr) = &operands[0] else {
+            panic!()
+        };
+        assert_eq!(expr.constant(), Some(expected));
+    }
+}
+
+#[test]
+fn raw_mode_fallbacks_follow_the_native_consumption_rules() {
+    roundtrip(b"J\xff\x40\x7f\x41\x7fJ\x04PF\xff\x40\x7fPW\xff\x41\x7f");
+}
+
+#[test]
+fn effect_diagnostic_indices_consume_only_the_native_operands() {
+    for opcode in [b"EE", b"EG"] {
+        let mut body = opcode.to_vec();
+        body.extend_from_slice(b"\x55\x7fA");
+        let page = roundtrip(&body);
+        assert_eq!(command(&page, 0).1.len(), 1);
+        assert_eq!(command(&page, 1).0, b"A");
+        let mut body = opcode.to_vec();
+        body.extend_from_slice(b"\x54\x7f\x40\x7f\x40\x7f\x40\x7f\x40\x7fA");
+        let page = roundtrip(&body);
+        assert_eq!(command(&page, 0).1.len(), 5);
+        let mut body = opcode.to_vec();
+        body.extend_from_slice(b"\x80\x7f");
+        assert_eq!(
+            Page::decode(&fixture(&body)).unwrap_err().kind,
+            ErrorKind::InvalidOperand("runtime-dependent operand layout")
+        );
+    }
+}
+
+fn table_fixture() -> Vec<u8> {
+    let mut body = vec![b'#'];
+    body.extend_from_slice(&44u32.to_le_bytes());
+    body.extend_from_slice(b"\x41\x7f\\\0\0\0\0");
+    body.extend_from_slice(&52u32.to_le_bytes());
+    body.extend_from_slice(&55u32.to_le_bytes());
+    body.extend_from_slice(b"\xff\x00\x42\x80\x01\0");
+    body
+}
+
+#[test]
+fn explicit_data_tables_keep_binary_bytes_out_of_messages() {
+    let page = roundtrip(&table_fixture());
+    assert_eq!(page.instructions.len(), 5);
+    assert!(
+        matches!(&page.instructions[2].kind, InstructionKind::DataTable { targets } if targets == &[52,55])
+    );
+    assert!(matches!(
+        page.instructions[3].kind,
+        InstructionKind::Data {
+            bytes: b"\xff\x00\x42",
+            ..
+        }
+    ));
+    assert!(matches!(
+        page.instructions[4].kind,
+        InstructionKind::Data {
+            bytes: b"\x80\x01\0",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn zz0_keeps_only_the_observed_unread_bytes_without_an_expression_operand() {
+    let page = roundtrip(b"ZZ\0\x40\x7fR");
+    assert!(command(&page, 0).1.is_empty());
+    assert_eq!(page.instructions[0].unread, b"\x40\x7f");
+    assert_eq!(page.instructions[0].raw, b"ZZ\0\x40\x7f");
+    for body in [b"ZZ\0\x41\x7f".as_slice(), b"ZZ\0\x40\x00"] {
+        assert!(matches!(
+            Page::decode(&fixture(body)).unwrap_err().kind,
+            ErrorKind::InvalidOperand(_)
+        ));
+    }
+}
+
+#[test]
+fn encoder_uses_decoded_fields_instead_of_the_retained_instruction_bytes() {
+    let bytes = fixture(b"!\x80\x41\x7fH\x01\x40\x7f");
+    let mut page = Page::decode(&bytes).unwrap();
+    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
+        panic!()
+    };
+    let Operand::Expression(expr) = &mut operands[1] else {
+        panic!()
+    };
+    expr.tokens[0] = Token::Integer {
+        value: 2,
+        encoding: IntegerEncoding::Byte,
+    };
+    let InstructionKind::Command { operands, .. } = &mut page.instructions[1].kind else {
+        panic!()
+    };
+    operands[0] = Operand::Byte(3);
+    let mut expected = bytes.clone();
+    expected[34] = 0x42;
+    expected[37] = 3;
+    assert_eq!(page.encode().unwrap(), expected);
+    assert_eq!(page.instructions[0].raw, b"!\x80\x41\x7f");
+}
+
+#[test]
+fn compact_text_uses_the_original_display_mapping() {
+    assert_eq!(
+        expand_message(b"\x82\xa0\xa0\xa1\xdd\xde\xdf "),
+        b"\x82\xa0\x81\x40\x81\x42\x82\xf1\x81\x40\x81\x40\x81\x40"
+    );
+}
+
+#[test]
+fn malformed_headers_are_typed_and_never_trust_allocation_counts() {
+    for magic in [b"S351", b"153S", b"S360", b"S380", b"nope"] {
+        let mut bytes = fixture(b"A");
+        bytes[..4].copy_from_slice(magic);
+        let error = Page::decode(&bytes).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::UnsupportedMagic(*magic));
+        assert!(
+            error
+                .to_string()
+                .contains(std::str::from_utf8(magic).unwrap())
+        );
+    }
+    for (at, value) in [(4, u32::MAX), (8, u32::MAX)] {
+        let mut bytes = fixture(b"A");
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(matches!(
+            Page::decode(&bytes).unwrap_err().kind,
+            ErrorKind::InvalidHeader(_)
+        ));
+    }
+    let mut bytes = fixture(b"A");
+    bytes[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(matches!(
+        Page::decode(&bytes).unwrap_err().kind,
+        ErrorKind::InvalidHeader(_)
+    ));
+    let bytes = fixture(b"A");
+    for end in 0..bytes.len() {
+        assert!(Page::decode(&bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn truncated_operands_messages_strings_and_unknown_opcodes_are_errors() {
+    assert_eq!(
+        Page::decode(&fixture(b"\x82\xa0")).unwrap_err().kind,
+        ErrorKind::UnterminatedMessage
+    );
+    assert_eq!(
+        Page::decode(&fixture(b"\xa1")).unwrap_err().kind,
+        ErrorKind::UnterminatedMessage
+    );
+    for body in [
+        b"!".as_slice(),
+        b"!\xc0",
+        b"!\x80\x00",
+        b"DR\xc0",
+        b"\x82",
+        b"MS\x41\x7ftext",
+        b"MT\x82",
+    ] {
+        let error = Page::decode(&fixture(body)).unwrap_err();
+        assert_eq!(error.page, Some(7));
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Truncated(_) | ErrorKind::UnterminatedString
+        ));
+    }
+    for body in [b"\0".as_slice(), b"/\x21", b"~", b"<", b"CX", b"ZZ\xff"] {
+        let error = Page::decode(&fixture(body)).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::UnknownOpcode(_)), "{error}");
+        assert_eq!(error.offset, 32);
+    }
+}
+
+#[test]
+fn cali_stack_underflow_overflow_and_unfinished_expressions_are_rejected() {
+    for body in [b"X\x7f".as_slice(), b"X\x40\x79\x7f", b"X\x40\x41\x7f"] {
+        assert_eq!(
+            Page::decode(&fixture(body)).unwrap_err().kind,
+            ErrorKind::ExpressionStack
+        );
+    }
+    let mut body = vec![b'X'];
+    body.resize(MAX_EXPRESSION_DEPTH + 1, 0x40);
+    body.extend(std::iter::repeat_n(0x79, MAX_EXPRESSION_DEPTH - 1));
+    body.push(0x7f);
+    roundtrip(&body);
+    body.insert(1, 0x40);
+    assert_eq!(
+        Page::decode(&fixture(&body)).unwrap_err().kind,
+        ErrorKind::ExpressionDepth
+    );
+}
+
+#[test]
+fn jump_and_data_targets_must_be_in_bounds_and_on_record_boundaries() {
+    let mut truncated = table_fixture();
+    truncated.truncate(15);
+    assert_eq!(
+        Page::decode(&fixture(&truncated)).unwrap_err().kind,
+        ErrorKind::Truncated("data table")
+    );
+    for reverse in [false, true] {
+        let mut jump = vec![b'@'];
+        jump.extend_from_slice(&49u32.to_le_bytes());
+        let mut data = vec![b'#'];
+        data.extend_from_slice(&49u32.to_le_bytes());
+        data.extend_from_slice(b"\x41\x7f");
+        let mut body = if reverse { data.clone() } else { jump.clone() };
+        body.extend_from_slice(if reverse { &jump } else { &data });
+        body.extend_from_slice(b"\\\0\0\0\0");
+        body.extend_from_slice(&53u32.to_le_bytes());
+        body.extend_from_slice(b"\x01\0");
+        assert_eq!(
+            Page::decode(&fixture(&body)).unwrap_err().kind,
+            ErrorKind::ConflictingTarget(49)
+        );
+    }
+    for target in [0u32, 31, 37, 38, u32::MAX] {
+        let mut body = vec![b'@'];
+        body.extend_from_slice(&target.to_le_bytes());
+        assert_eq!(
+            Page::decode(&fixture(&body)).unwrap_err().kind,
+            ErrorKind::InvalidTarget(target)
+        );
+    }
+    let mut body = vec![b'@'];
+    body.extend_from_slice(&33u32.to_le_bytes());
+    let error = Page::decode(&fixture(&body)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ConflictingTarget(33));
+    for target in [43u32, 58, u32::MAX] {
+        let mut body = table_fixture();
+        body[12..16].copy_from_slice(&target.to_le_bytes());
+        assert_eq!(
+            Page::decode(&fixture(&body)).unwrap_err().kind,
+            ErrorKind::InvalidTarget(target)
+        );
+    }
+    let mut body = table_fixture();
+    body[12..16].copy_from_slice(&53u32.to_le_bytes());
+    assert!(Page::decode(&fixture(&body)).is_err());
+    assert!(matches!(
+        Page::decode(&fixture(b"}\x40\x7f\xff")).unwrap_err().kind,
+        ErrorKind::InvalidTarget(_)
+    ));
+    assert_eq!(
+        Page::decode(&fixture(b"}\x40\x7f\0")).unwrap_err().kind,
+        ErrorKind::InvalidTarget(36)
+    );
+}
+
+#[test]
+fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
+    let bytes = fixture(b"!\x80\x41\x7fDR\xc0\x40\x7f");
+    for token in [
+        Token::Integer {
+            value: 52,
+            encoding: IntegerEncoding::Byte,
+        },
+        Token::Integer {
+            value: 0x4000,
+            encoding: IntegerEncoding::Word,
+        },
+        Token::Variable {
+            index: 64,
+            encoding: system35_core::sco::VariableEncoding::Byte,
+        },
+        Token::Variable {
+            index: 0x4000,
+            encoding: system35_core::sco::VariableEncoding::Word,
+        },
+    ] {
+        let mut page = Page::decode(&bytes).unwrap();
+        let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
+            panic!()
+        };
+        let Operand::Expression(expr) = &mut operands[1] else {
+            panic!()
+        };
+        expr.tokens[0] = token;
+        assert_eq!(
+            page.encode().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+    for (wide, index) in [(false, 64), (true, 0x4000)] {
+        let mut page = Page::decode(&bytes).unwrap();
+        let InstructionKind::Command { operands, .. } = &mut page.instructions[1].kind else {
+            panic!()
+        };
+        let Operand::Variable(var) = &mut operands[0] else {
+            panic!()
+        };
+        var.wide = wide;
+        var.index = index;
+        assert_eq!(
+            page.encode().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn bounded_mutation_and_arbitrary_input_do_not_panic() {
+    let mut random = 0x3a5f_7d09u32;
+    let mut next = || {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        random
+    };
+    let baseline = fixture(&table_fixture());
+    for _ in 0..12_000 {
+        let mut bytes = baseline.clone();
+        let at = next() as usize % bytes.len();
+        bytes[at] ^= 1 << (next() % 8);
+        let result = std::panic::catch_unwind(|| Page::decode(&bytes));
+        assert!(result.is_ok());
+        if let Ok(Ok(page)) = result {
+            assert_eq!(page.encode().unwrap(), bytes);
+        }
+    }
+    for length in 0..256 {
+        let mut body = vec![0; length];
+        for byte in &mut body {
+            *byte = next() as u8;
+        }
+        let bytes = fixture(&body);
+        assert!(std::panic::catch_unwind(|| Page::decode(&bytes)).is_ok());
+    }
+}

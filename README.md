@@ -5,8 +5,9 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M0 done. The CLI lists and extracts ALD archive sets. It does not
-run a game yet. See [Milestones](#milestones).
+**Status:** M1 implemented; verification pending. The CLI lists and extracts
+ALD archive sets, disassembles SCO pages and prints their static text. It
+does not run a game yet. See [Milestones](#milestones).
 
 system35-rs contains engine code only. It ships no game data. To play, point it
 at a copy of the game you own.
@@ -23,7 +24,7 @@ Host crates for windows, rendering and audio arrive with milestone M3.
 ## Milestones
 
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
-2. **M1 scenarios**: decode SCO pages and disassemble.
+2. **M1 scenarios (implemented)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics**: PMS/QNT/VSP images, sprites, text window, fonts.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
@@ -55,6 +56,25 @@ See [ALD format notes](docs/formats/ald.md) and the
 local game-data regression, set `SYSTEM35_SAMPLES` to the sample root.
 Without it, the test prints a skip message. Only counts and hashes are stored
 in the repository.
+
+## Inspect scenarios
+
+```text
+cargo run -p system35-cli -- sco disasm <game>SA.ALD --name SET.SCO
+cargo run -p system35-cli -- sco disasm <game>SA.ALD --link 0
+cargo run -p system35-cli -- sco text <game>SA.ALD
+```
+
+Disassembly shows offsets, opcodes, decoded operands and raw bytes. Text
+output includes the page ID, offset, text/choice kind, quoted text and raw
+hex. Both commands accept all volumes of one scenario set. `--encoding`
+selects the display code page; the default is Shift_JIS. Raw bytes remain
+available independently of decoding. Static text does not evaluate dynamic
+H/X insertions or execute choices.
+
+Both Japanese scenario sets re-encode byte-identically on all 201 pages.
+See [SCO evidence and opcode coverage](docs/formats/sco.md) for supported
+headers, original-runtime addresses, code/data boundaries and text comparison.
 
 ## License
 

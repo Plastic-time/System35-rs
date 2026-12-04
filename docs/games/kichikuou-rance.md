@@ -1,6 +1,6 @@
 # 鬼畜王ランス (Kichikuou Rance)
 
-M0 targets the original Japanese release and its bundled scenario update.
+M0 and M1 target the original Japanese release and its bundled scenario update.
 The repository contains engine code, synthetic fixtures, counts and hashes.
 
 ## Builds
@@ -52,6 +52,15 @@ footer metadata does not select a volume. See [the instruction chain](../formats
 - **pass:** synthetic fixtures cover missing and conflicting volumes, holes,
   high index bytes, malformed tables/headers/names/ranges, optional footers,
   footer diagnostics, shared or overlapping payloads and extraction paths.
+- **pass:** JP-CD and JP-update each decode and re-encode all 201 SCO pages
+  byte-identically. Both have 32-byte `S350` headers.
+- **pass:** JP-CD has 413,411 disassembly records and 291,121 commands;
+  JP-update has 413,412 and 291,122. Each has 122,273 message fragments,
+  122,238 coalesced static text events, six address tables and eleven data blocks.
+- **pass:** all 122,238 native-layout text/choice events per SA match the
+  MeguLit sequence. Its 76 additional events are in explicit data regions.
+  Its `scoLines` output has four additional lines and four final lines with
+  data-text suffixes. See [SCO evidence](../formats/sco.md#regression-and-external-comparison).
 
 Set `SYSTEM35_SAMPLES` to the Japanese sample root, including both JP-CD
 and JP-update. The real-game regression prints a skip message when unset.
@@ -76,12 +85,27 @@ node tools/verify-ald.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
 
 The helper uses a fresh temporary extraction tree and removes it on exit.
 
+The SCO regression uses `tests/data/sco-hashes.txt` in the CLI crate. It
+checks each page's byte-identical roundtrip, per-SA counts and full CLI
+disassembly/text SHA-256. An optional additional manifest uses
+`SYSTEM35_EXTRA_SCO_MANIFEST` or the gitignored `/local/sco-hashes.txt`;
+an explicitly supplied path must be readable even when samples are unset.
+The public compatibility claim remains the two Japanese sets above.
+
+```text
+node tools/verify-sco.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
+```
+
+The comparison uses the supplied reader directly. It reports all documented
+data-region differences, raw line-grouping differences and opcode counts.
+
 ## Not tested
 
-- Game startup, scenario execution, rendering, choices, audio, menus,
-  saves and a playthrough. M1 and later milestones have not started.
+- Game startup, scenario execution, rendering, choice interaction, audio,
+  menus, saves and a playthrough. M2 and later milestones have not started.
 - Other native runtime builds, titles, footer signatures or packing variants.
-- PMS/RIFF/SCO content semantics and strict text decoding of every walker event.
+- PMS/RIFF content semantics and runtime SCO command effects. M1 decodes
+  operands and data boundaries; it does not execute them.
 - Native Linux execution, Unix symlink behavior, resource-exhaustion failure
   injection, whole-extraction rollback, and archives larger than 4 GiB.
 - Concurrent destination changes, 8.3 aliases, and footer-shaped bytes at the

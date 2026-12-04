@@ -1,4 +1,4 @@
-//! Inspect and extract ALD archives supplied by the player.
+//! Inspect ALD archives and disassemble System 3.5 scenarios supplied by the player.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -10,12 +10,15 @@ use encoding_rs::SHIFT_JIS;
 
 mod extract;
 mod input;
+mod scenario;
 
 use input::open_set;
 
 const USAGE: &str = "\
 usage: system35 ald list <file.ald>...
        system35 ald extract <file.ald>... <out-dir> [--name <entry> | --link <index>]
+       system35 sco disasm <file.ald>... [--name <page> | --link <index>] [--encoding <code-page>]
+       system35 sco text <file.ald>... [--encoding <code-page>]
 
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
@@ -32,7 +35,7 @@ enum Selection<'a> {
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if args == ["--help"] || args == ["ald", "--help"] {
+    if args == ["--help"] || args == ["ald", "--help"] || args == ["sco", "--help"] {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
@@ -44,6 +47,11 @@ fn main() -> ExitCode {
         }
         [group, command, inputs @ ..] if group == "ald" && command == "extract" => {
             extract_args(inputs)
+        }
+        [group, command, inputs @ ..]
+            if group == "sco" && (command == "disasm" || command == "text") =>
+        {
+            scenario::run(inputs, command == "text")
         }
         _ => {
             eprintln!("{USAGE}");

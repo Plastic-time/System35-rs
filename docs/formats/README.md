@@ -9,3 +9,7 @@ One file per format. Mark each claim:
 Record the runtime's full SHA-256 and source release. A filename or embedded
 version does not establish that an executable is unaltered. Record the SCO
 header separately; the current Japanese disc and update use `S350`.
+
+- [ALD archives](ald.md): volume and link tables, metadata and extraction.
+- [SCO scenarios](sco.md): `S350` headers, native command signatures, CALI,
+  messages, targets, data boundaries and byte-identical re-encoding.
