@@ -126,7 +126,8 @@ pub fn disassemble(
     )?;
     decoded(page.header.name, SHIFT_JIS, out)?;
     writeln!(out, " code-page={}", encoding.name())?;
-    for instruction in &page.instructions {
+    for instruction in page.instructions.iter() {
+        let instruction = instruction.map_err(io::Error::other)?;
         write!(out, "{:08x}\t", instruction.offset)?;
         match &instruction.kind {
             InstructionKind::Command { opcode, operands } => {
@@ -176,11 +177,11 @@ pub fn disassemble(
 
 pub fn text(page: &Page<'_>, encoding: &'static Encoding, out: &mut impl Write) -> io::Result<()> {
     let mut index = 0;
-    while let Some(instruction) = page.instructions.get(index) {
+    while let Some(instruction) = page.instructions.get(index).map_err(io::Error::other)? {
         if let InstructionKind::Message { bytes, choice } = instruction.kind {
             let mut raw = bytes.to_vec();
             // Labels may divide a run into multiple disassembly records.
-            while let Some(next) = page.instructions.get(index + 1) {
+            while let Some(next) = page.instructions.get(index + 1).map_err(io::Error::other)? {
                 if let InstructionKind::Message {
                     bytes,
                     choice: next_choice,

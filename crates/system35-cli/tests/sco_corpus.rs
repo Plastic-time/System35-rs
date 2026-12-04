@@ -156,7 +156,8 @@ fn real_scenarios_roundtrip_every_byte_and_pin_counts_and_cli_disassembly() {
             counts[0] += 1;
             let mut previous_message = None;
             let mut position = page.header.header_size as usize;
-            for instruction in &page.instructions {
+            for instruction in page.instructions.iter() {
+                let instruction = instruction.unwrap();
                 assert_eq!(instruction.offset as usize, position);
                 position += instruction.raw.len();
                 counts[1] += 1;

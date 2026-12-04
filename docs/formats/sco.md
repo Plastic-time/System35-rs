@@ -371,8 +371,8 @@ The 161 listed branches comprise 88 used branches and 73 static-only branches in
 | JP-update | 201 / 201 | 413,412 | 291,122 | 122,273 | 122,238 | 6 / 11 |
 
 **Observed:** the encoder re-emits header fields, opcode bytes, scalar
-operands, CALI tokens and tables independently of the retained instruction
-raw slices. Opaque data and ZZ0's fixed unread bytes are retained verbatim.
+operands, CALI tokens and tables independently of the original instruction
+bytes. Opaque data and ZZ0's fixed unread bytes are retained verbatim.
 Tests modify decoded operands and verify that encoding changes accordingly.
 The regression pins per-SA counts plus SHA-256 of full CLI disassembly and
 text output in `crates/system35-cli/tests/data/sco-hashes.txt`.
@@ -412,6 +412,65 @@ The helper checks the exact native text/kind prefix and the documented data
 suffix counts. It records data ranges, suffix hashes, line counts, reader
 identity and opcode coverage. It does not patch samples or the reader.
 
+## Storage and allocation
+
+**Derived representation:** each retained `Instruction` is eight bytes: a
+u32 source offset and u32 class/choice-state flags. Its end is the next
+record's offset, or the source length for the final record. `Page` borrows
+the validated source. It stores no per-record raw/unread slice, operand Vec,
+or token Vec. `Instructions::get` returns `Result<Option<InstructionModel>>`;
+`iter` yields `Result<InstructionModel>`. They reparse one record with the
+same command parser used by `decode`, without decoding the page or building
+its target marks again. Raw/unread bytes borrow their original source span.
+This trades repeated parsing CPU for lower retained memory.
+
+`Instructions::edit(index, closure)` materializes and retains only explicitly
+edited models. Repeated edits to one index replace that model. Iteration
+does not populate a page-wide cache. Edited operands remain subject to the
+checked encoder's length and decode-equivalence checks. Allocations made
+inside a caller's edit closure remain the caller's responsibility.
+
+**Derived bounds:** every record consumes at least one body byte. Record
+count and requested growth capacity are bounded by the actual body length,
+not a declared record count. Vec growth uses `try_reserve_exact` before
+push/extend. Temporary operands and expression tokens are also bounded by
+actual source bytes and allocated fallibly. Constant expression folding
+uses a fixed 256-value stack. A page with no targets allocates no mark
+arrays. On its first target, the decoder fallibly allocates one u8 kind and
+one u32 reference-source slot per body byte. EOF is an implicit boundary.
+Mark validation walks records and marks in order. Message splitting appends
+only new fragments and sorts in place; it does not copy the record array.
+Allocation failure returns `AllocationFailed` with the page and offset.
+
+**Measured on Windows x86_64, rustc 1.100.0, release:** each row runs in a
+fresh process and measures Windows Job `PeakProcessMemoryUsed` (private
+commit, not working set). The input and complete decoded Page stay alive.
+Fixtures reproduce the review's nominal 16,000,000-byte body, including its
+final `A` and per-jump self targets; they are not 16 MiB fixtures. The same
+measurement helper and exact input bytes are used before and after.
+
+| Shape | Input bytes | Records | Peak bytes, before → after | MiB, before → after | Peak / input, before → after |
+|---|---:|---:|---:|---:|---:|
+| `R` | 16,000,032 | 16,000,000 | 2,382,585,856 → 213,315,584 | 2272.21 → 203.43 | 148.91× → 13.33× |
+| `!80 40 7f` | 16,000,029 | 4,000,000 | 1,209,999,360 → 68,206,592 | 1153.95 → 65.05 | 75.62× → 4.26× |
+| `@ u32` | 16,000,028 | 3,200,000 | 999,063,552 → 148,381,696 | 952.78 → 141.51 | 62.44× → 9.27× |
+
+Peak commit includes allocator overhead and simultaneous old/new record
+buffers during growth. These figures measure decode only. Iteration adds
+one temporary model and its operand/token or table buffers; callers that
+collect all models retain those allocations themselves. Encoding also
+keeps an output buffer, a second compact decoded Page for validation, and
+that decode's temporary marks. The original Page remains live. Encoding
+serializes models and reparses the result, then materializes both sides
+for comparison; it therefore costs more CPU and memory than decode alone.
+Sparse edited models add their owned operand/token storage to these bounds.
+
+**Measured allocation guard:** under a 128 MiB process-commit limit, the old
+16,000,000-record `R` case aborts on allocation. The compact decoder returns
+a typed `AllocationFailed`; under 256 MiB it decodes all records successfully.
+Unit tests also cover count bounds before allocation and capacity-overflow
+errors. Other allocation-failure paths have not been exhaustively injected.
+
 ## Limits
 
 - Only the pinned Japanese runtime and two scenario archives are covered.
@@ -421,8 +480,8 @@ identity and opcode coverage. It does not patch samples or the reader.
   outside the documented accepted cases, ambiguous dynamic layouts, backward
   data tables and externally supplied data extents are not covered.
 - Parsing malformed input does not emulate native out-of-bounds access or
-  native unchecked CALI stacks. Allocation-failure injection, 32-bit targets
-  and native Linux execution have not been tested.
+  native unchecked CALI stacks. Allocation-failure coverage is limited to
+  the guards above; 32-bit targets and native Linux execution are untested.
 - Encoding preserves declared file length and instruction boundaries. It
   returns a typed error for stale lengths or a model whose serialized bytes
   decode differently, including embedded delimiters, incomplete expressions

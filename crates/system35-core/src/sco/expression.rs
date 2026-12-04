@@ -142,15 +142,20 @@ impl Expression {
     }
 
     pub fn constant(&self) -> Option<u16> {
-        let mut values = Vec::new();
+        let mut values = [0u16; MAX_EXPRESSION_DEPTH];
+        let mut depth = 0;
         for token in &self.tokens {
             match *token {
-                Token::Integer { value, .. } => values.push(value),
+                Token::Integer { value, .. } => {
+                    *values.get_mut(depth)? = value;
+                    depth += 1;
+                }
                 Token::Variable { .. } => return None,
                 Token::Operator(op) => {
-                    let right = values.pop()?;
-                    let left: u16 = values.pop()?;
-                    values.push(match op {
+                    depth = depth.checked_sub(2)?;
+                    let left = values[depth];
+                    let right = values[depth + 1];
+                    values[depth] = match op {
                         BinaryOp::And => left & right,
                         BinaryOp::Or => left | right,
                         BinaryOp::Xor => left ^ right,
@@ -162,14 +167,11 @@ impl Expression {
                         BinaryOp::Less => u16::from(left < right),
                         BinaryOp::Greater => u16::from(left > right),
                         BinaryOp::NotEqual => u16::from(left != right),
-                    });
+                    };
+                    depth += 1;
                 }
                 Token::End => {
-                    return if values.len() == 1 {
-                        values.pop()
-                    } else {
-                        None
-                    };
+                    return (depth == 1).then_some(values[0]);
                 }
             }
         }
@@ -209,6 +211,7 @@ pub(super) fn read(c: &mut Cursor<'_>) -> Result<Expression, Error> {
                 if values != 1 {
                     return Err(c.error(at, ErrorKind::ExpressionStack));
                 }
+                super::reserve(&mut tokens, 1, c.bytes.len(), c, "expression tokens")?;
                 tokens.push(Token::End);
                 break;
             }
@@ -263,6 +266,7 @@ pub(super) fn read(c: &mut Cursor<'_>) -> Result<Expression, Error> {
         if values > MAX_EXPRESSION_DEPTH {
             return Err(c.error(at, ErrorKind::ExpressionDepth));
         }
+        super::reserve(&mut tokens, 1, c.bytes.len(), c, "expression tokens")?;
         tokens.push(token);
     }
     Ok(Expression { tokens })

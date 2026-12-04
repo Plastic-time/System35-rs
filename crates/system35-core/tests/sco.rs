@@ -1,7 +1,15 @@
 use system35_core::sco::{
-    ErrorKind, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page, Token,
-    expand_message,
+    ErrorKind, Instruction, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page,
+    Token, expand_message,
 };
+
+#[test]
+fn decoded_instruction_records_fit_in_sixteen_bytes() {
+    assert!(
+        std::mem::size_of::<Instruction>() <= 16,
+        "each retained record must be compact, without per-record Vecs or slices"
+    );
+}
 
 fn fixture(body: &[u8]) -> Vec<u8> {
     let mut page = b"S350".to_vec();
@@ -23,11 +31,26 @@ fn roundtrip(body: &[u8]) -> Page<'static> {
     page
 }
 
-fn command<'a, 'b>(page: &'a Page<'b>, index: usize) -> (&'a [u8], &'a [Operand<'b>]) {
-    let InstructionKind::Command { opcode, operands } = &page.instructions[index].kind else {
+fn instruction<'a>(page: &Page<'a>, index: usize) -> system35_core::sco::InstructionModel<'a> {
+    page.instructions.get(index).unwrap().unwrap()
+}
+
+fn command<'a>(page: &Page<'a>, index: usize) -> (Vec<u8>, Vec<Operand<'a>>) {
+    let InstructionKind::Command { opcode, operands } = instruction(page, index).kind else {
         panic!("expected command");
     };
-    (opcode.bytes(), operands)
+    (opcode.bytes().to_vec(), operands)
+}
+
+fn edit_command<'a>(page: &mut Page<'a>, index: usize, edit: impl FnOnce(&mut Vec<Operand<'a>>)) {
+    page.instructions
+        .edit(index, |instruction| {
+            let InstructionKind::Command { operands, .. } = &mut instruction.kind else {
+                panic!("expected command");
+            };
+            edit(operands);
+        })
+        .unwrap();
 }
 
 #[test]
@@ -66,7 +89,12 @@ fn message_runs_stop_at_an_explicit_data_table_even_when_its_bytes_look_like_tex
     body.extend_from_slice(&132u32.to_le_bytes());
     body.extend_from_slice(b"\x01\0");
     let page = roundtrip(&body);
-    let message = page.instructions.iter().find(|i| i.offset == 127).unwrap();
+    let message = page
+        .instructions
+        .iter()
+        .map(Result::unwrap)
+        .find(|i| i.offset == 127)
+        .unwrap();
     assert!(matches!(
         message.kind,
         InstructionKind::Message { bytes: b"\xa1", .. }
@@ -74,6 +102,7 @@ fn message_runs_stop_at_an_explicit_data_table_even_when_its_bytes_look_like_tex
     assert!(
         page.instructions
             .iter()
+            .map(Result::unwrap)
             .any(|i| i.offset == 128 && matches!(i.kind, InstructionKind::DataTable { .. }))
     );
 }
@@ -122,7 +151,7 @@ fn native_lead_byte_edges_keep_the_second_byte_in_messages_and_strings() {
         let page = roundtrip(&[lead, b'A', b'R']);
         assert_eq!(page.instructions.len(), 2);
         assert!(
-            matches!(&page.instructions[0].kind, InstructionKind::Message { bytes, .. } if *bytes == [lead, b'A'])
+            matches!(&instruction(&page, 0).kind, InstructionKind::Message { bytes, .. } if *bytes == [lead, b'A'])
         );
         let page = roundtrip(&[b'M', b'T', lead, b':', b':', b'R']);
         assert_eq!(command(&page, 0).1, &[Operand::String(&[lead, b':'])]);
@@ -158,18 +187,21 @@ fn encoder_rejects_length_changes_and_models_that_decode_differently() {
 
     let bytes = fixture(b"\x82\xa0AR");
     let mut page = Page::decode(&bytes).unwrap();
-    page.instructions[0].kind = InstructionKind::Message {
-        bytes: b"RA",
-        choice: false,
-    };
+    page.instructions
+        .edit(0, |instruction| {
+            instruction.kind = InstructionKind::Message {
+                bytes: b"RA",
+                choice: false,
+            };
+        })
+        .unwrap();
     assert!(page.encode().is_err(), "command bytes cannot be a message");
 
     let bytes = fixture(b"MS\x41\x7fAB:AR");
     let mut page = Page::decode(&bytes).unwrap();
-    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
-        panic!()
-    };
-    operands[1] = Operand::String(b":B");
+    edit_command(&mut page, 0, |operands| {
+        operands[1] = Operand::String(b":B");
+    });
     assert!(
         page.encode().is_err(),
         "a command string cannot contain its delimiter"
@@ -177,16 +209,15 @@ fn encoder_rejects_length_changes_and_models_that_decode_differently() {
 
     let bytes = fixture(b"X\x40\x7fA");
     let mut page = Page::decode(&bytes).unwrap();
-    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
-        panic!()
-    };
-    let Operand::Expression(expr) = &mut operands[0] else {
-        panic!()
-    };
-    expr.tokens[1] = Token::Integer {
-        value: 0,
-        encoding: IntegerEncoding::Byte,
-    };
+    edit_command(&mut page, 0, |operands| {
+        let Operand::Expression(expr) = &mut operands[0] else {
+            panic!()
+        };
+        expr.tokens[1] = Token::Integer {
+            value: 0,
+            encoding: IntegerEncoding::Byte,
+        };
+    });
     assert!(
         page.encode().is_err(),
         "an expression requires its End token"
@@ -194,7 +225,9 @@ fn encoder_rejects_length_changes_and_models_that_decode_differently() {
 
     let bytes = fixture(b"A");
     let mut page = Page::decode(&bytes).unwrap();
-    page.instructions[0].unread = b"R";
+    page.instructions
+        .edit(0, |instruction| instruction.unread = b"R")
+        .unwrap();
     page.header.file_size += 1;
     assert!(
         page.encode().is_err(),
@@ -312,7 +345,7 @@ fn choice_state_keeps_commands_inside_choice_labels() {
     body.extend_from_slice(b"\x82\xa0H\x02\x41\x7f\xa1$]\\\0\0\0\0");
     let page = roundtrip(&body);
     assert!(matches!(
-        page.instructions[1].kind,
+        instruction(&page, 1).kind,
         InstructionKind::Message {
             choice: true,
             bytes: b"\x82\xa0"
@@ -320,7 +353,7 @@ fn choice_state_keeps_commands_inside_choice_labels() {
     ));
     assert_eq!(command(&page, 2).0, b"H");
     assert!(matches!(
-        page.instructions[3].kind,
+        instruction(&page, 3).kind,
         InstructionKind::Message { choice: true, .. }
     ));
     assert_eq!(command(&page, 4).0, b"$");
@@ -375,13 +408,13 @@ fn forward_and_backward_labels_split_messages_at_character_boundaries() {
         body.extend_from_slice(&target.to_le_bytes());
         let page = roundtrip(&body);
         assert_eq!(page.instructions.len(), 3);
-        assert_eq!(page.instructions[1].offset, target);
+        assert_eq!(instruction(&page, 1).offset, target);
     }
     let mut body = vec![b'@'];
     body.extend_from_slice(&38u32.to_le_bytes());
     body.extend_from_slice(b"\xa1\xa2R");
     let page = roundtrip(&body);
-    assert_eq!(page.instructions[2].offset, 38);
+    assert_eq!(instruction(&page, 2).offset, 38);
     let mut body = b"\x82\xa0\x82\xa2@".to_vec();
     body.extend_from_slice(&33u32.to_le_bytes());
     assert_eq!(
@@ -461,17 +494,17 @@ fn explicit_data_tables_keep_binary_bytes_out_of_messages() {
     let page = roundtrip(&table_fixture());
     assert_eq!(page.instructions.len(), 5);
     assert!(
-        matches!(&page.instructions[2].kind, InstructionKind::DataTable { targets } if targets == &[52,55])
+        matches!(&instruction(&page, 2).kind, InstructionKind::DataTable { targets } if targets == &[52,55])
     );
     assert!(matches!(
-        page.instructions[3].kind,
+        instruction(&page, 3).kind,
         InstructionKind::Data {
             bytes: b"\xff\x00\x42",
             ..
         }
     ));
     assert!(matches!(
-        page.instructions[4].kind,
+        instruction(&page, 4).kind,
         InstructionKind::Data {
             bytes: b"\x80\x01\0",
             ..
@@ -483,8 +516,8 @@ fn explicit_data_tables_keep_binary_bytes_out_of_messages() {
 fn zz0_keeps_only_the_observed_unread_bytes_without_an_expression_operand() {
     let page = roundtrip(b"ZZ\0\x40\x7fR");
     assert!(command(&page, 0).1.is_empty());
-    assert_eq!(page.instructions[0].unread, b"\x40\x7f");
-    assert_eq!(page.instructions[0].raw, b"ZZ\0\x40\x7f");
+    assert_eq!(instruction(&page, 0).unread, b"\x40\x7f");
+    assert_eq!(instruction(&page, 0).raw, b"ZZ\0\x40\x7f");
     for body in [b"ZZ\0\x41\x7f".as_slice(), b"ZZ\0\x40\x00"] {
         assert!(matches!(
             Page::decode(&fixture(body)).unwrap_err().kind,
@@ -497,25 +530,23 @@ fn zz0_keeps_only_the_observed_unread_bytes_without_an_expression_operand() {
 fn encoder_uses_decoded_fields_instead_of_the_retained_instruction_bytes() {
     let bytes = fixture(b"!\x80\x41\x7fH\x01\x40\x7f");
     let mut page = Page::decode(&bytes).unwrap();
-    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
-        panic!()
-    };
-    let Operand::Expression(expr) = &mut operands[1] else {
-        panic!()
-    };
-    expr.tokens[0] = Token::Integer {
-        value: 2,
-        encoding: IntegerEncoding::Byte,
-    };
-    let InstructionKind::Command { operands, .. } = &mut page.instructions[1].kind else {
-        panic!()
-    };
-    operands[0] = Operand::Byte(3);
+    edit_command(&mut page, 0, |operands| {
+        let Operand::Expression(expr) = &mut operands[1] else {
+            panic!()
+        };
+        expr.tokens[0] = Token::Integer {
+            value: 2,
+            encoding: IntegerEncoding::Byte,
+        };
+    });
+    edit_command(&mut page, 1, |operands| {
+        operands[0] = Operand::Byte(3);
+    });
     let mut expected = bytes.clone();
     expected[34] = 0x42;
     expected[37] = 3;
     assert_eq!(page.encode().unwrap(), expected);
-    assert_eq!(page.instructions[0].raw, b"!\x80\x41\x7f");
+    assert_eq!(instruction(&page, 0).raw, b"!\x80\x41\x7f");
 }
 
 #[test]
@@ -690,13 +721,12 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
         },
     ] {
         let mut page = Page::decode(&bytes).unwrap();
-        let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
-            panic!()
-        };
-        let Operand::Expression(expr) = &mut operands[1] else {
-            panic!()
-        };
-        expr.tokens[0] = token;
+        edit_command(&mut page, 0, |operands| {
+            let Operand::Expression(expr) = &mut operands[1] else {
+                panic!()
+            };
+            expr.tokens[0] = token;
+        });
         assert_eq!(
             page.encode().unwrap_err().kind,
             ErrorKind::InvalidModel("operand encoding")
@@ -704,14 +734,13 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
     }
     for (wide, index) in [(false, 64), (true, 0x4000)] {
         let mut page = Page::decode(&bytes).unwrap();
-        let InstructionKind::Command { operands, .. } = &mut page.instructions[1].kind else {
-            panic!()
-        };
-        let Operand::Variable(var) = &mut operands[0] else {
-            panic!()
-        };
-        var.wide = wide;
-        var.index = index;
+        edit_command(&mut page, 1, |operands| {
+            let Operand::Variable(var) = &mut operands[0] else {
+                panic!()
+            };
+            var.wide = wide;
+            var.index = index;
+        });
         assert_eq!(
             page.encode().unwrap_err().kind,
             ErrorKind::InvalidModel("operand encoding")

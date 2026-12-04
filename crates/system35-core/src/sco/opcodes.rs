@@ -232,14 +232,19 @@ pub(super) fn signature(opcode: Opcode, c: &Cursor<'_>) -> Result<&'static str, 
             "E"
         });
     }
-    OPCODE_SPECS
+    if let Some(spec) = OPCODE_SPECS
         .iter()
         .find(|spec| spec.bytes == opcode.bytes())
-        .map(|spec| spec.signature)
-        .ok_or_else(|| {
-            c.error(
-                c.pos - usize::from(opcode.length),
-                ErrorKind::UnknownOpcode(opcode.bytes().to_vec()),
-            )
-        })
+    {
+        return Ok(spec.signature);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::from(opcode.length))
+        .map_err(|_| c.error(c.pos, ErrorKind::AllocationFailed("unknown opcode")))?;
+    bytes.extend_from_slice(opcode.bytes());
+    Err(c.error(
+        c.pos - usize::from(opcode.length),
+        ErrorKind::UnknownOpcode(bytes),
+    ))
 }

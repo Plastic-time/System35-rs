@@ -2,13 +2,15 @@
 
 mod expression;
 mod opcodes;
+mod storage;
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 
 pub use expression::{BinaryOp, Expression, IntegerEncoding, Token, VariableEncoding};
 pub use opcodes::{OPCODE_SPECS, OpcodeSpec};
+use storage::{CHOICE, COMMAND, DATA, MESSAGE, TABLE};
+pub use storage::{Instruction, InstructionModel, Instructions};
 
 /// Maximum number of pending operands in a postfix CALI expression.
 pub const MAX_EXPRESSION_DEPTH: usize = 256;
@@ -191,20 +193,10 @@ pub enum InstructionKind<'a> {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Instruction<'a> {
-    pub offset: u32,
-    pub kind: InstructionKind<'a>,
-    /// The input bytes are retained for inspection, independently of the encoder.
-    pub raw: &'a [u8],
-    /// Encoded bytes that the native handler does not read (observed ZZ0 only).
-    pub unread: &'a [u8],
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Page<'a> {
     pub header: Header<'a>,
-    pub instructions: Vec<Instruction<'a>>,
+    pub instructions: Instructions<'a>,
 }
 
 struct Cursor<'a> {
@@ -315,62 +307,8 @@ impl<'a> Page<'a> {
             .map_err(|error| self.encoding_error(0, ErrorKind::WriteFailed(error.kind())))
     }
 
-    fn write_fields(&self, out: &mut impl Write) -> io::Result<()> {
-        out.write_all(&self.header.magic)?;
-        out.write_all(&self.header.header_size.to_le_bytes())?;
-        out.write_all(&self.header.file_size.to_le_bytes())?;
-        out.write_all(&self.header.page_id.to_le_bytes())?;
-        let name_length = u16::try_from(self.header.name.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "SCO name is too long"))?;
-        out.write_all(&name_length.to_le_bytes())?;
-        out.write_all(self.header.name)?;
-        out.write_all(self.header.padding)?;
-        for instruction in &self.instructions {
-            match &instruction.kind {
-                InstructionKind::Command { opcode, operands } => {
-                    out.write_all(opcode.bytes())?;
-                    for operand in operands {
-                        match operand {
-                            Operand::Byte(value) => out.write_all(&[*value])?,
-                            Operand::Target(value) => out.write_all(&value.to_le_bytes())?,
-                            Operand::Expression(expr) => expr.write_to(out)?,
-                            Operand::Variable(var) => var.write_to(out)?,
-                            Operand::String(bytes) => {
-                                out.write_all(bytes)?;
-                                out.write_all(b":")?;
-                            }
-                        }
-                    }
-                }
-                InstructionKind::Message { bytes, .. } | InstructionKind::Data { bytes, .. } => {
-                    out.write_all(bytes)?;
-                }
-                InstructionKind::DataTable { targets } => {
-                    for target in targets {
-                        out.write_all(&target.to_le_bytes())?;
-                    }
-                }
-            }
-            out.write_all(instruction.unread)?;
-        }
-        Ok(())
-    }
-
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        // The decoded length is bounded by the page, not an unchecked header count.
-        let length = self
-            .instructions
-            .iter()
-            .try_fold(
-                18usize + self.header.name.len() + self.header.padding.len(),
-                |length, instruction| length.checked_add(instruction.raw.len()),
-            )
-            .ok_or_else(|| self.encoding_error(0, ErrorKind::InvalidModel("size overflow")))?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(length)
-            .map_err(|_| self.encoding_error(0, ErrorKind::AllocationFailed("encoded page")))?;
-        let mut out = FallibleOutput(out);
-        self.write_fields(&mut out).map_err(|error| {
+    fn write_fields(&self, out: &mut impl Write) -> Result<(), Error> {
+        let map_error = |error: io::Error| {
             self.encoding_error(
                 0,
                 if error.kind() == io::ErrorKind::InvalidInput {
@@ -379,7 +317,63 @@ impl<'a> Page<'a> {
                     ErrorKind::AllocationFailed("encoded page")
                 },
             )
-        })?;
+        };
+        (|| -> io::Result<()> {
+            out.write_all(&self.header.magic)?;
+            out.write_all(&self.header.header_size.to_le_bytes())?;
+            out.write_all(&self.header.file_size.to_le_bytes())?;
+            out.write_all(&self.header.page_id.to_le_bytes())?;
+            let name_length = u16::try_from(self.header.name.len())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "SCO name is too long"))?;
+            out.write_all(&name_length.to_le_bytes())?;
+            out.write_all(self.header.name)?;
+            out.write_all(self.header.padding)?;
+            Ok(())
+        })()
+        .map_err(map_error)?;
+        for instruction in self.instructions.iter() {
+            let instruction = instruction?;
+            (|| -> io::Result<()> {
+                match &instruction.kind {
+                    InstructionKind::Command { opcode, operands } => {
+                        out.write_all(opcode.bytes())?;
+                        for operand in operands {
+                            match operand {
+                                Operand::Byte(value) => out.write_all(&[*value])?,
+                                Operand::Target(value) => out.write_all(&value.to_le_bytes())?,
+                                Operand::Expression(expr) => expr.write_to(out)?,
+                                Operand::Variable(var) => var.write_to(out)?,
+                                Operand::String(bytes) => {
+                                    out.write_all(bytes)?;
+                                    out.write_all(b":")?;
+                                }
+                            }
+                        }
+                    }
+                    InstructionKind::Message { bytes, .. }
+                    | InstructionKind::Data { bytes, .. } => {
+                        out.write_all(bytes)?;
+                    }
+                    InstructionKind::DataTable { targets } => {
+                        for target in targets {
+                            out.write_all(&target.to_le_bytes())?;
+                        }
+                    }
+                }
+                out.write_all(instruction.unread)?;
+                Ok(())
+            })()
+            .map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.instructions.source.len())
+            .map_err(|_| self.encoding_error(0, ErrorKind::AllocationFailed("encoded page")))?;
+        let mut out = FallibleOutput(out);
+        self.write_fields(&mut out)?;
         let out = out.0;
         if out.len() != self.header.file_size as usize {
             return Err(self.encoding_error(
@@ -393,7 +387,10 @@ impl<'a> Page<'a> {
         let decoded = Page::decode(&out).map_err(|error| {
             self.encoding_error(
                 error.offset,
-                ErrorKind::InvalidModel("encoded bytes do not decode"),
+                match error.kind {
+                    kind @ ErrorKind::AllocationFailed(_) => kind,
+                    _ => ErrorKind::InvalidModel("encoded bytes do not decode"),
+                },
             )
         })?;
         if self.header != decoded.header || self.instructions.len() != decoded.instructions.len() {
@@ -401,7 +398,9 @@ impl<'a> Page<'a> {
                 self.encoding_error(0, ErrorKind::InvalidModel("encoded structure changed"))
             );
         }
-        for (model, decoded) in self.instructions.iter().zip(&decoded.instructions) {
+        for (model, decoded) in self.instructions.iter().zip(decoded.instructions.iter()) {
+            let model = model?;
+            let decoded = decoded?;
             if model.offset != decoded.offset
                 || model.kind != decoded.kind
                 || model.unread != decoded.unread
@@ -437,20 +436,106 @@ impl Write for FallibleOutput {
     }
 }
 
-fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruction<'a>>, Error> {
-    let mut instructions = Vec::new();
+fn read_command<'a>(
+    c: &mut Cursor<'a>,
+    menu: &mut bool,
+    unread: &mut &'a [u8],
+) -> Result<InstructionKind<'a>, Error> {
+    let start = c.pos;
+    let opcode = opcodes::read(c)?;
+    let mut operands = Vec::new();
+    match opcode.bytes() {
+        b"$" => {
+            *menu = !*menu;
+            if *menu {
+                push_operand(&mut operands, Operand::Target(c.dword()?), c)?;
+            }
+        }
+        b"O" | b"SV" => {
+            let first = expression::read(c)?;
+            let value = first.constant();
+            push_operand(&mut operands, Operand::Expression(first), c)?;
+            let reference = value.map(|value| {
+                if opcode.bytes() == b"SV" {
+                    value & 4 != 0
+                } else {
+                    value != 0
+                }
+            });
+            if reference == Some(false) {
+                push_operand(&mut operands, Operand::Expression(expression::read(c)?), c)?;
+            } else {
+                let second = Variable::read(c, true)?;
+                if reference.is_none() && (!second.high_bit || second.suffix != Some(0x7f)) {
+                    return Err(c.error(
+                        start,
+                        ErrorKind::InvalidOperand("runtime-dependent operand layout"),
+                    ));
+                }
+                push_operand(&mut operands, Operand::Variable(second), c)?;
+            }
+        }
+        b"EE" | b"EG" => {
+            let first = expression::read(c)?;
+            let index = first.constant();
+            push_operand(&mut operands, Operand::Expression(first), c)?;
+            match index {
+                Some(0..=20) => {
+                    for _ in 0..4 {
+                        push_operand(&mut operands, Operand::Expression(expression::read(c)?), c)?;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    return Err(c.error(
+                        start,
+                        ErrorKind::InvalidOperand("runtime-dependent operand layout"),
+                    ));
+                }
+            }
+        }
+        _ => {
+            let sig = opcodes::signature(opcode, c)?;
+            for token in sig.split_whitespace() {
+                push_operand(
+                    &mut operands,
+                    match token {
+                        "E" => Operand::Expression(expression::read(c)?),
+                        "R" => Operand::Variable(Variable::read(c, true)?),
+                        "V" => Operand::Variable(Variable::read(c, false)?),
+                        "u8" => Operand::Byte(c.byte()?),
+                        "u32" => Operand::Target(c.dword()?),
+                        "S:" => Operand::String(c.command_string()?),
+                        _ => return Err(c.error(start, ErrorKind::InvalidOperand("signature"))),
+                    },
+                    c,
+                )?;
+            }
+        }
+    }
+
+    if opcode.bytes() == b"ZZ\0" {
+        *unread = c.take(2, "unread ZZ0 bytes")?;
+        if *unread != b"\x40\x7f" {
+            return Err(c.error(
+                start,
+                ErrorKind::InvalidOperand("unobserved unread bytes after ZZ0"),
+            ));
+        }
+    }
+
+    Ok(InstructionKind::Command { opcode, operands })
+}
+
+fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Instructions<'a>, Error> {
+    let mut instructions = Instructions::new(c);
     let mut menu = false;
-    let mut marks = BTreeMap::new();
-    marks.insert(c.bytes.len(), (Mark::Code, c.bytes.len()));
+    let mut marks = Marks::default();
     while c.pos < c.bytes.len() {
         let start = c.pos;
-        let mut unread = &c.bytes[start..start];
-        let kind = if marks.get(&start).map(|mark| mark.0) == Some(Mark::Table) {
-            let mut targets = Vec::new();
-            let mut end = marks
-                .range(start + 1..)
-                .next()
-                .map_or(c.bytes.len(), |(&offset, _)| offset);
+        let incoming_menu = menu;
+        let class = if marks.get(start) == Some(Mark::Table) {
+            let mut end = marks.next_after(start, c.bytes.len());
             while c.pos < end {
                 let at = c.pos;
                 if end - c.pos < 4 {
@@ -461,19 +546,20 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                     return Err(c.error(at, ErrorKind::InvalidTarget(target)));
                 }
                 end = end.min(target as usize);
-                targets.push(target);
             }
-            for &target in &targets {
-                add_mark(c, &mut marks, target as usize, Mark::Data, start)?;
+            let table_end = c.pos;
+            let mut at = start;
+            while at < table_end {
+                let b = &c.bytes[at..at + 4];
+                let target = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                marks.insert(c, target as usize, Mark::Data, start)?;
+                at += 4;
             }
-            InstructionKind::DataTable { targets }
-        } else if marks.get(&start).map(|mark| mark.0) == Some(Mark::Data) {
-            let end = marks
-                .range(start + 1..)
-                .next()
-                .map_or(c.bytes.len(), |(&offset, _)| offset);
-            let bytes = c.take(end - start, "data block")?;
-            InstructionKind::Data { bytes }
+            TABLE
+        } else if marks.get(start) == Some(Mark::Data) {
+            let end = marks.next_after(start, c.bytes.len());
+            c.take(end - start, "data block")?;
+            DATA
         } else if c.bytes[start] == b' ' || c.bytes[start] >= 0x80 {
             while c.pos < c.bytes.len() && (c.bytes[c.pos] == b' ' || c.bytes[c.pos] >= 0x80) {
                 let byte = c.byte()?;
@@ -481,86 +567,21 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                     c.take(1, "message")
                         .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
                 }
-                if marks.get(&c.pos).is_some_and(|mark| mark.0 != Mark::Code) {
+                if marks.get(c.pos).is_some_and(|mark| mark != Mark::Code) {
                     break;
                 }
             }
             if c.pos == c.bytes.len() {
                 return Err(c.error(start, ErrorKind::UnterminatedMessage));
             }
-            InstructionKind::Message {
-                bytes: &c.bytes[start..c.pos],
-                choice: menu,
-            }
+            MESSAGE
         } else {
-            let opcode = opcodes::read(c)?;
-            let mut operands = Vec::new();
-            match opcode.bytes() {
-                b"$" => {
-                    menu = !menu;
-                    if menu {
-                        operands.push(Operand::Target(c.dword()?));
-                    }
-                }
-                b"O" | b"SV" => {
-                    let first = expression::read(c)?;
-                    let value = first.constant();
-                    operands.push(Operand::Expression(first));
-                    let reference = value.map(|value| {
-                        if opcode.bytes() == b"SV" {
-                            value & 4 != 0
-                        } else {
-                            value != 0
-                        }
-                    });
-                    if reference == Some(false) {
-                        operands.push(Operand::Expression(expression::read(c)?));
-                    } else {
-                        let second = Variable::read(c, true)?;
-                        if reference.is_none() && (!second.high_bit || second.suffix != Some(0x7f))
-                        {
-                            return Err(c.error(
-                                start,
-                                ErrorKind::InvalidOperand("runtime-dependent operand layout"),
-                            ));
-                        }
-                        operands.push(Operand::Variable(second));
-                    }
-                }
-                b"EE" | b"EG" => {
-                    let first = expression::read(c)?;
-                    let index = first.constant();
-                    operands.push(Operand::Expression(first));
-                    match index {
-                        Some(0..=20) => {
-                            for _ in 0..4 {
-                                operands.push(Operand::Expression(expression::read(c)?));
-                            }
-                        }
-                        Some(_) => {}
-                        None => {
-                            return Err(c.error(
-                                start,
-                                ErrorKind::InvalidOperand("runtime-dependent operand layout"),
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    let sig = opcodes::signature(opcode, c)?;
-                    for token in sig.split_whitespace() {
-                        operands.push(match token {
-                            "E" => Operand::Expression(expression::read(c)?),
-                            "R" => Operand::Variable(Variable::read(c, true)?),
-                            "V" => Operand::Variable(Variable::read(c, false)?),
-                            "u8" => Operand::Byte(c.byte()?),
-                            "u32" => Operand::Target(c.dword()?),
-                            "S:" => Operand::String(c.command_string()?),
-                            _ => return Err(c.error(start, ErrorKind::InvalidOperand("signature"))),
-                        });
-                    }
-                }
-            }
+            let mut unread = &c.bytes[start..start];
+            let InstructionKind::Command { opcode, operands } =
+                read_command(c, &mut menu, &mut unread)?
+            else {
+                unreachable!()
+            };
             for operand in &operands {
                 if let Operand::Target(target) = operand {
                     if !(*target == 0 && opcode.bytes() == b"\\")
@@ -574,7 +595,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                         } else {
                             Mark::Code
                         };
-                        add_mark(c, &mut marks, *target as usize, mark, start)?;
+                        marks.insert(c, *target as usize, mark, start)?;
                     }
                 }
             }
@@ -593,108 +614,193 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                         ErrorKind::InvalidTarget(u32::try_from(target).unwrap_or(u32::MAX)),
                     ));
                 }
-                add_mark(c, &mut marks, target, Mark::Code, start)?;
+                marks.insert(c, target, Mark::Code, start)?;
             }
-            if opcode.bytes() == b"ZZ\0" {
-                unread = c.take(2, "unread ZZ0 bytes")?;
-                if unread != b"\x40\x7f" {
-                    return Err(c.error(
-                        start,
-                        ErrorKind::InvalidOperand("unobserved unread bytes after ZZ0"),
-                    ));
-                }
-            }
-            InstructionKind::Command { opcode, operands }
+
+            COMMAND
         };
-        instructions.push(Instruction {
-            offset: start as u32,
-            kind,
-            raw: &c.bytes[start..c.pos],
-            unread,
-        });
+        instructions.push(
+            Instruction {
+                offset: start as u32,
+                flags: class | if incoming_menu { CHOICE } else { 0 },
+            },
+            c,
+        )?;
     }
-    // A later jump may reveal a label in an earlier message run.
-    let instructions = split_messages(c, instructions, &marks);
-    for (&target, (mark, source)) in &marks {
-        if target == c.bytes.len() {
-            continue;
+    split_messages(c, &mut instructions, &marks)?;
+    // Walk both sorted lists once; many distinct labels do not require a tree.
+    let mut record_index = 0;
+    for (index, &kind) in marks
+        .kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| **kind != 0)
+    {
+        let target = index + 32;
+        while record_index < instructions.len()
+            && (instructions.records[record_index].offset as usize) < target
+        {
+            record_index += 1;
         }
-        let found = instructions
-            .binary_search_by_key(&(target as u32), |instruction| instruction.offset)
-            .ok()
-            .map(|index| &instructions[index].kind);
+        let class = instructions
+            .records
+            .get(record_index)
+            .filter(|r| r.offset as usize == target)
+            .map(|r| r.class());
         let valid = matches!(
-            (mark, found),
-            (
-                Mark::Code,
-                Some(InstructionKind::Command { .. } | InstructionKind::Message { .. })
-            ) | (Mark::Table, Some(InstructionKind::DataTable { .. }))
-                | (Mark::Data, Some(InstructionKind::Data { .. }))
+            (kind, class),
+            (1, Some(COMMAND | MESSAGE)) | (2, Some(TABLE)) | (3, Some(DATA))
         );
         if !valid {
-            return Err(c.error(*source, ErrorKind::ConflictingTarget(target as u32)));
+            return Err(c.error(
+                marks.sources[index] as usize,
+                ErrorKind::ConflictingTarget(target as u32),
+            ));
         }
     }
     Ok(instructions)
 }
 
-fn split_messages<'a>(
-    c: &Cursor<'a>,
-    instructions: Vec<Instruction<'a>>,
-    marks: &BTreeMap<usize, (Mark, usize)>,
-) -> Vec<Instruction<'a>> {
-    let mut result = Vec::with_capacity(instructions.len());
-    for instruction in instructions {
-        if let InstructionKind::Message { bytes, choice } = instruction.kind {
-            let mut start = instruction.offset as usize;
-            let end = start + bytes.len();
-            let mut position = start;
-            while position < end {
-                if position != start && marks.get(&position).map(|mark| mark.0) == Some(Mark::Code)
-                {
-                    let bytes = &c.bytes[start..position];
-                    result.push(Instruction {
-                        offset: start as u32,
-                        kind: InstructionKind::Message { bytes, choice },
-                        raw: bytes,
-                        unread: &[],
-                    });
-                    start = position;
-                }
-                position += if is_lead(c.bytes[position]) { 2 } else { 1 };
-            }
-            let bytes = &c.bytes[start..end];
-            result.push(Instruction {
-                offset: start as u32,
-                kind: InstructionKind::Message { bytes, choice },
-                raw: bytes,
-                unread: &[],
-            });
+fn split_messages(
+    c: &Cursor<'_>,
+    instructions: &mut Instructions<'_>,
+    marks: &Marks,
+) -> Result<(), Error> {
+    if marks.kinds.is_empty() {
+        return Ok(());
+    }
+    let initial_len = instructions.len();
+    for index in 0..initial_len {
+        let record = instructions.records[index];
+        if record.class() != MESSAGE {
+            continue;
+        }
+        let start = record.offset as usize;
+        let end = if index + 1 < initial_len {
+            instructions.records[index + 1].offset as usize
         } else {
-            result.push(instruction);
+            c.bytes.len()
+        };
+        let mut fragment = start;
+        let mut position = start;
+        while position < end {
+            if position != start && marks.get(position) == Some(Mark::Code) {
+                if fragment != start {
+                    instructions.push(
+                        Instruction {
+                            offset: fragment as u32,
+                            flags: record.flags,
+                        },
+                        c,
+                    )?;
+                }
+                fragment = position;
+            }
+            position += if is_lead(c.bytes[position]) { 2 } else { 1 };
+        }
+        if fragment != start {
+            instructions.push(
+                Instruction {
+                    offset: fragment as u32,
+                    flags: record.flags,
+                },
+                c,
+            )?;
         }
     }
-    result
+    if instructions.len() != initial_len {
+        instructions.records.sort_unstable_by_key(|r| r.offset);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum Mark {
-    Code,
-    Table,
-    Data,
+    Code = 1,
+    Table = 2,
+    Data = 3,
 }
 
-fn add_mark(
-    c: &Cursor<'_>,
-    marks: &mut BTreeMap<usize, (Mark, usize)>,
-    offset: usize,
-    mark: Mark,
-    source: usize,
-) -> Result<(), Error> {
-    if marks.get(&offset).is_some_and(|old| old.0 != mark) {
-        return Err(c.error(source, ErrorKind::ConflictingTarget(offset as u32)));
+#[derive(Default)]
+struct Marks {
+    kinds: Vec<u8>,
+    sources: Vec<u32>,
+}
+
+impl Marks {
+    fn get(&self, offset: usize) -> Option<Mark> {
+        match offset.checked_sub(32).and_then(|at| self.kinds.get(at)) {
+            Some(1) => Some(Mark::Code),
+            Some(2) => Some(Mark::Table),
+            Some(3) => Some(Mark::Data),
+            _ => None,
+        }
     }
-    marks.insert(offset, (mark, source));
+
+    fn next_after(&self, offset: usize, end: usize) -> usize {
+        if self.kinds.is_empty() {
+            return end;
+        }
+        self.kinds[offset - 32 + 1..]
+            .iter()
+            .position(|&kind| kind != 0)
+            .map_or(end, |at| offset + 1 + at)
+    }
+
+    fn insert(
+        &mut self,
+        c: &Cursor<'_>,
+        offset: usize,
+        mark: Mark,
+        source: usize,
+    ) -> Result<(), Error> {
+        if self.get(offset).is_some_and(|old| old != mark) {
+            return Err(c.error(source, ErrorKind::ConflictingTarget(offset as u32)));
+        }
+        if self.kinds.is_empty() {
+            let length = c.bytes.len() - 32;
+            reserve(&mut self.kinds, length, length, c, "target kinds")?;
+            self.kinds.resize(length, 0);
+            reserve(&mut self.sources, length, length, c, "target sources")?;
+            self.sources.resize(length, 0);
+        }
+        self.kinds[offset - 32] = mark as u8;
+        self.sources[offset - 32] = source as u32;
+        Ok(())
+    }
+}
+
+fn reserve<T>(
+    values: &mut Vec<T>,
+    additional: usize,
+    maximum: usize,
+    c: &Cursor<'_>,
+    what: &'static str,
+) -> Result<(), Error> {
+    let needed = values
+        .len()
+        .checked_add(additional)
+        .filter(|&n| n <= maximum)
+        .ok_or_else(|| c.error(c.pos, ErrorKind::AllocationFailed(what)))?;
+    if needed > values.capacity() {
+        let capacity = needed
+            .max(values.capacity().saturating_mul(2).max(4))
+            .min(maximum);
+        values
+            .try_reserve_exact(capacity - values.len())
+            .map_err(|_| c.error(c.pos, ErrorKind::AllocationFailed(what)))?;
+    }
+    Ok(())
+}
+
+fn push_operand<'a>(
+    operands: &mut Vec<Operand<'a>>,
+    operand: Operand<'a>,
+    c: &Cursor<'_>,
+) -> Result<(), Error> {
+    reserve(operands, 1, c.bytes.len(), c, "command operands")?;
+    operands.push(operand);
     Ok(())
 }
 
@@ -734,4 +840,84 @@ pub fn expand_message(bytes: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn record_counts_are_checked_before_reserving() {
+        let c = Cursor {
+            bytes: &[],
+            pos: 37,
+            page: Some(7),
+        };
+        let mut records: Vec<Instruction> = Vec::new();
+        let error = reserve(&mut records, 9, 8, &c, "instruction records").unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::AllocationFailed("instruction records")
+        );
+        assert_eq!((error.page, error.offset), (Some(7), 37));
+        assert_eq!(records.capacity(), 0);
+    }
+
+    #[test]
+    fn allocation_capacity_failure_is_a_typed_error() {
+        let c = Cursor {
+            bytes: &[],
+            pos: 32,
+            page: Some(7),
+        };
+        let mut records: Vec<Instruction> = Vec::new();
+        let error = reserve(
+            &mut records,
+            usize::MAX,
+            usize::MAX,
+            &c,
+            "instruction records",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::AllocationFailed("instruction records")
+        );
+        assert_eq!(records.capacity(), 0);
+    }
+
+    #[test]
+    fn views_do_not_persist_and_edits_only_store_the_changed_record() {
+        let mut bytes = Vec::from(&b"S350"[..]);
+        bytes.extend_from_slice(&32u32.to_le_bytes());
+        bytes.extend_from_slice(&4128u32.to_le_bytes());
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+        bytes.resize(32, 0);
+        bytes.resize(4128, b'R');
+        let mut page = Page::decode(&bytes).unwrap();
+        assert_eq!(page.instructions.len(), 4096);
+        assert!(page.instructions.records.capacity() <= bytes.len() - 32);
+        for instruction in page.instructions.iter() {
+            let instruction = instruction.unwrap();
+            assert_eq!(instruction.raw, b"R");
+            assert_eq!(
+                instruction.raw.as_ptr(),
+                bytes[instruction.offset as usize..].as_ptr()
+            );
+        }
+        assert!(page.instructions.edits.is_empty());
+        page.instructions
+            .edit(17, |instruction| instruction.raw = &[])
+            .unwrap();
+        page.instructions
+            .edit(17, |instruction| instruction.raw = b"R")
+            .unwrap();
+        assert_eq!(page.instructions.edits.len(), 1);
+        assert_eq!(page.encode().unwrap(), bytes);
+        assert!(page.instructions.get(4096).unwrap().is_none());
+        assert!(matches!(
+            page.instructions.edit(4096, |_| {}).unwrap_err().kind,
+            ErrorKind::InvalidModel(_)
+        ));
+    }
 }
