@@ -423,3 +423,8 @@ identity and opcode coverage. It does not patch samples or the reader.
 - Parsing malformed input does not emulate native out-of-bounds access or
   native unchecked CALI stacks. Allocation-failure injection, 32-bit targets
   and native Linux execution have not been tested.
+- Encoding preserves declared file length and instruction boundaries. It
+  returns a typed error for stale lengths or a model whose serialized bytes
+  decode differently, including embedded delimiters, incomplete expressions
+  and unread bytes on other commands. Relocation and automatic length
+  recomputation are deferred to M2 or later.

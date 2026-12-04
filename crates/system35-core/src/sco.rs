@@ -26,6 +26,10 @@ pub enum ErrorKind {
     ExpressionStack,
     InvalidTarget(u32),
     ConflictingTarget(u32),
+    InvalidModel(&'static str),
+    EncodedSizeMismatch { expected: u32, actual: usize },
+    AllocationFailed(&'static str),
+    WriteFailed(io::ErrorKind),
 }
 
 /// An error always identifies the byte offset and, when available, the page ID.
@@ -64,6 +68,13 @@ impl fmt::Display for Error {
                     "target 0x{target:08x} inside an instruction or data table"
                 )
             }
+            ErrorKind::InvalidModel(reason) => write!(f, "model cannot be encoded: {reason}"),
+            ErrorKind::EncodedSizeMismatch { expected, actual } => write!(
+                f,
+                "encoded length {actual} differs from file size {expected}"
+            ),
+            ErrorKind::AllocationFailed(what) => write!(f, "cannot allocate {what}"),
+            ErrorKind::WriteFailed(kind) => write!(f, "cannot write encoded page: {kind}"),
         }
     }
 }
@@ -298,7 +309,13 @@ impl<'a> Page<'a> {
     }
 
     /// Serialize fields and decoded operands, preserving their original encodings.
-    pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
+    pub fn write_to(&self, out: &mut impl Write) -> Result<(), Error> {
+        let bytes = self.encode()?;
+        out.write_all(&bytes)
+            .map_err(|error| self.encoding_error(0, ErrorKind::WriteFailed(error.kind())))
+    }
+
+    fn write_fields(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&self.header.magic)?;
         out.write_all(&self.header.header_size.to_le_bytes())?;
         out.write_all(&self.header.file_size.to_le_bytes())?;
@@ -339,7 +356,7 @@ impl<'a> Page<'a> {
         Ok(())
     }
 
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
         // The decoded length is bounded by the page, not an unchecked header count.
         let length = self
             .instructions
@@ -348,11 +365,75 @@ impl<'a> Page<'a> {
                 18usize + self.header.name.len() + self.header.padding.len(),
                 |length, instruction| length.checked_add(instruction.raw.len()),
             )
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "SCO size overflow"))?;
+            .ok_or_else(|| self.encoding_error(0, ErrorKind::InvalidModel("size overflow")))?;
         let mut out = Vec::new();
-        out.try_reserve_exact(length).map_err(io::Error::other)?;
-        self.write_to(&mut out)?;
+        out.try_reserve_exact(length)
+            .map_err(|_| self.encoding_error(0, ErrorKind::AllocationFailed("encoded page")))?;
+        let mut out = FallibleOutput(out);
+        self.write_fields(&mut out).map_err(|error| {
+            self.encoding_error(
+                0,
+                if error.kind() == io::ErrorKind::InvalidInput {
+                    ErrorKind::InvalidModel("operand encoding")
+                } else {
+                    ErrorKind::AllocationFailed("encoded page")
+                },
+            )
+        })?;
+        let out = out.0;
+        if out.len() != self.header.file_size as usize {
+            return Err(self.encoding_error(
+                8,
+                ErrorKind::EncodedSizeMismatch {
+                    expected: self.header.file_size,
+                    actual: out.len(),
+                },
+            ));
+        }
+        let decoded = Page::decode(&out).map_err(|error| {
+            self.encoding_error(
+                error.offset,
+                ErrorKind::InvalidModel("encoded bytes do not decode"),
+            )
+        })?;
+        if self.header != decoded.header || self.instructions.len() != decoded.instructions.len() {
+            return Err(
+                self.encoding_error(0, ErrorKind::InvalidModel("encoded structure changed"))
+            );
+        }
+        for (model, decoded) in self.instructions.iter().zip(&decoded.instructions) {
+            if model.offset != decoded.offset
+                || model.kind != decoded.kind
+                || model.unread != decoded.unread
+            {
+                return Err(self.encoding_error(
+                    model.offset as usize,
+                    ErrorKind::InvalidModel("encoded instruction changed"),
+                ));
+            }
+        }
         Ok(out)
+    }
+
+    fn encoding_error(&self, offset: usize, kind: ErrorKind) -> Error {
+        Error {
+            page: Some(self.header.page_id),
+            offset,
+            kind,
+        }
+    }
+}
+
+struct FallibleOutput(Vec<u8>);
+
+impl Write for FallibleOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.try_reserve(bytes.len()).map_err(io::Error::other)?;
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

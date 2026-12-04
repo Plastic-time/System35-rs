@@ -144,6 +144,65 @@ fn o_selects_a_native_reference_for_constants_greater_than_one() {
 }
 
 #[test]
+fn encoder_rejects_length_changes_and_models_that_decode_differently() {
+    let bytes = fixture(b"A");
+    let mut page = Page::decode(&bytes).unwrap();
+    page.header.file_size += 1;
+    assert_eq!(
+        page.encode().unwrap_err().kind,
+        ErrorKind::EncodedSizeMismatch {
+            expected: 34,
+            actual: 33
+        }
+    );
+
+    let bytes = fixture(b"\x82\xa0AR");
+    let mut page = Page::decode(&bytes).unwrap();
+    page.instructions[0].kind = InstructionKind::Message {
+        bytes: b"RA",
+        choice: false,
+    };
+    assert!(page.encode().is_err(), "command bytes cannot be a message");
+
+    let bytes = fixture(b"MS\x41\x7fAB:AR");
+    let mut page = Page::decode(&bytes).unwrap();
+    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
+        panic!()
+    };
+    operands[1] = Operand::String(b":B");
+    assert!(
+        page.encode().is_err(),
+        "a command string cannot contain its delimiter"
+    );
+
+    let bytes = fixture(b"X\x40\x7fA");
+    let mut page = Page::decode(&bytes).unwrap();
+    let InstructionKind::Command { operands, .. } = &mut page.instructions[0].kind else {
+        panic!()
+    };
+    let Operand::Expression(expr) = &mut operands[0] else {
+        panic!()
+    };
+    expr.tokens[1] = Token::Integer {
+        value: 0,
+        encoding: IntegerEncoding::Byte,
+    };
+    assert!(
+        page.encode().is_err(),
+        "an expression requires its End token"
+    );
+
+    let bytes = fixture(b"A");
+    let mut page = Page::decode(&bytes).unwrap();
+    page.instructions[0].unread = b"R";
+    page.header.file_size += 1;
+    assert!(
+        page.encode().is_err(),
+        "unread bytes belong only to the observed ZZ0 shape"
+    );
+}
+
+#[test]
 fn header_retains_observed_fields_name_and_padding() {
     let mut bytes = fixture(b"AR");
     bytes[31] = 0xa5;
@@ -639,8 +698,8 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
         };
         expr.tokens[0] = token;
         assert_eq!(
-            page.encode().unwrap_err().kind(),
-            std::io::ErrorKind::InvalidInput
+            page.encode().unwrap_err().kind,
+            ErrorKind::InvalidModel("operand encoding")
         );
     }
     for (wide, index) in [(false, 64), (true, 0x4000)] {
@@ -654,8 +713,8 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
         var.wide = wide;
         var.index = index;
         assert_eq!(
-            page.encode().unwrap_err().kind(),
-            std::io::ErrorKind::InvalidInput
+            page.encode().unwrap_err().kind,
+            ErrorKind::InvalidModel("operand encoding")
         );
     }
 }
