@@ -31,6 +31,23 @@ fn command<'a, 'b>(page: &'a Page<'b>, index: usize) -> (&'a [u8], &'a [Operand<
 }
 
 #[test]
+fn conflicting_target_errors_identify_the_record_that_provided_the_reference() {
+    let mut body = vec![b'@'];
+    body.extend_from_slice(&47u32.to_le_bytes());
+    body.push(b'#');
+    body.extend_from_slice(&47u32.to_le_bytes());
+    body.extend_from_slice(b"\x41\x7fRRRR");
+    let error = Page::decode(&fixture(&body)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ConflictingTarget(47));
+    assert_eq!(error.offset, 37);
+    let mut body = vec![b'@'];
+    body.extend_from_slice(&33u32.to_le_bytes());
+    let error = Page::decode(&fixture(&body)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ConflictingTarget(33));
+    assert_eq!(error.offset, 32);
+}
+
+#[test]
 fn header_retains_observed_fields_name_and_padding() {
     let mut bytes = fixture(b"AR");
     bytes[31] = 0xa5;

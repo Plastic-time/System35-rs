@@ -119,6 +119,8 @@ record boundary. EOF is not an instruction. Targets inside a message split
 it at native character boundaries, including backward targets discovered
 later. A target inside a double-byte pair, command operand, or data region
 is an error. The source page and byte offset accompany all operand errors.
+`ConflictingTarget` reports the command or table record that supplied the
+reference, rather than the following PC or the target address.
 
 **Observed native ZZ0:** `0x41EAB1` reads the raw mode; table `0x41EAE0`
 selects `0x41EB04`, which posts window close and reaches `0x41EDDC` without

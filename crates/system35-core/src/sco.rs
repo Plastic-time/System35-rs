@@ -360,11 +360,11 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
     let mut instructions = Vec::new();
     let mut menu = false;
     let mut marks = BTreeMap::new();
-    marks.insert(c.bytes.len(), Mark::Code);
+    marks.insert(c.bytes.len(), (Mark::Code, c.bytes.len()));
     while c.pos < c.bytes.len() {
         let start = c.pos;
         let mut unread = &c.bytes[start..start];
-        let kind = if marks.get(&start) == Some(&Mark::Table) {
+        let kind = if marks.get(&start).map(|mark| mark.0) == Some(Mark::Table) {
             let mut targets = Vec::new();
             let mut end = marks
                 .range(start + 1..)
@@ -383,10 +383,10 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                 targets.push(target);
             }
             for &target in &targets {
-                add_mark(c, &mut marks, target as usize, Mark::Data)?;
+                add_mark(c, &mut marks, target as usize, Mark::Data, start)?;
             }
             InstructionKind::DataTable { targets }
-        } else if marks.get(&start) == Some(&Mark::Data) {
+        } else if marks.get(&start).map(|mark| mark.0) == Some(Mark::Data) {
             let end = marks
                 .range(start + 1..)
                 .next()
@@ -399,7 +399,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                 if is_lead(byte) {
                     c.byte()?;
                 }
-                if marks.get(&c.pos).is_some_and(|mark| *mark != Mark::Code) {
+                if marks.get(&c.pos).is_some_and(|mark| mark.0 != Mark::Code) {
                     break;
                 }
             }
@@ -492,7 +492,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                         } else {
                             Mark::Code
                         };
-                        add_mark(c, &mut marks, *target as usize, mark)?;
+                        add_mark(c, &mut marks, *target as usize, mark, start)?;
                     }
                 }
             }
@@ -511,7 +511,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                         ErrorKind::InvalidTarget(u32::try_from(target).unwrap_or(u32::MAX)),
                     ));
                 }
-                add_mark(c, &mut marks, target, Mark::Code)?;
+                add_mark(c, &mut marks, target, Mark::Code, start)?;
             }
             if opcode.bytes() == b"ZZ\0" {
                 unread = c.take(2, "unread ZZ0 bytes")?;
@@ -533,7 +533,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
     }
     // A later jump may reveal a label in an earlier message run.
     let instructions = split_messages(c, instructions, &marks);
-    for (&target, mark) in &marks {
+    for (&target, (mark, source)) in &marks {
         if target == c.bytes.len() {
             continue;
         }
@@ -550,7 +550,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
                 | (Mark::Data, Some(InstructionKind::Data { .. }))
         );
         if !valid {
-            return Err(c.error(target, ErrorKind::ConflictingTarget(target as u32)));
+            return Err(c.error(*source, ErrorKind::ConflictingTarget(target as u32)));
         }
     }
     Ok(instructions)
@@ -559,7 +559,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
 fn split_messages<'a>(
     c: &Cursor<'a>,
     instructions: Vec<Instruction<'a>>,
-    marks: &BTreeMap<usize, Mark>,
+    marks: &BTreeMap<usize, (Mark, usize)>,
 ) -> Vec<Instruction<'a>> {
     let mut result = Vec::with_capacity(instructions.len());
     for instruction in instructions {
@@ -568,7 +568,8 @@ fn split_messages<'a>(
             let end = start + bytes.len();
             let mut position = start;
             while position < end {
-                if position != start && marks.get(&position) == Some(&Mark::Code) {
+                if position != start && marks.get(&position).map(|mark| mark.0) == Some(Mark::Code)
+                {
                     let bytes = &c.bytes[start..position];
                     result.push(Instruction {
                         offset: start as u32,
@@ -603,14 +604,15 @@ enum Mark {
 
 fn add_mark(
     c: &Cursor<'_>,
-    marks: &mut BTreeMap<usize, Mark>,
+    marks: &mut BTreeMap<usize, (Mark, usize)>,
     offset: usize,
     mark: Mark,
+    source: usize,
 ) -> Result<(), Error> {
-    if marks.get(&offset).is_some_and(|old| *old != mark) {
-        return Err(c.error(c.pos, ErrorKind::ConflictingTarget(offset as u32)));
+    if marks.get(&offset).is_some_and(|old| old.0 != mark) {
+        return Err(c.error(source, ErrorKind::ConflictingTarget(offset as u32)));
     }
-    marks.insert(offset, mark);
+    marks.insert(offset, (mark, source));
     Ok(())
 }
 
