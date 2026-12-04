@@ -1,10 +1,111 @@
-//! `system35`: command-line tools for AliceSoft System 3.5 game files.
+//! Inspect and extract ALD archives supplied by the player.
 
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: system35 <command> [args]\n\ncommands are added milestone by milestone; none are available yet.";
+use encoding_rs::SHIFT_JIS;
+
+mod extract;
+mod input;
+
+use input::open_set;
+
+const USAGE: &str = "\
+usage: system35 ald list <file.ald>...
+       system35 ald extract <file.ald>... <out-dir> [--name <entry> | --link <index>]
+
+Supply all volumes referenced by a set (for example GA and GB).
+Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
+List columns: link (zero-based), volume, name (Shift-JIS), size, offset,
+              header size, timestamp (raw Windows FILETIME).";
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Name(&'a OsStr),
+    Link(usize),
+}
 
 fn main() -> ExitCode {
-    eprintln!("{USAGE}");
-    ExitCode::from(2)
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args == ["--help"] || args == ["ald", "--help"] {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let result = match args.as_slice() {
+        [group, command, inputs @ ..]
+            if group == "ald" && command == "list" && !inputs.is_empty() =>
+        {
+            list(inputs)
+        }
+        [group, command, inputs @ ..] if group == "ald" && command == "extract" => {
+            extract_args(inputs)
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("system35: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn extract_args(args: &[OsString]) -> Result<()> {
+    let (positional, selection) = match args {
+        [files @ .., flag, name] if flag == "--name" => (files, Some(Selection::Name(name))),
+        [files @ .., flag, index] if flag == "--link" => {
+            let index = index
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or("--link must be a nonnegative integer")?;
+            (files, Some(Selection::Link(index)))
+        }
+        _ => (args, None),
+    };
+    let Some((output, inputs)) = positional
+        .split_last()
+        .filter(|(_, files)| !files.is_empty())
+    else {
+        return Err(USAGE.into());
+    };
+    if positional
+        .iter()
+        .any(|arg| arg.to_string_lossy().starts_with("--"))
+    {
+        return Err(USAGE.into());
+    }
+    let mut archives = open_set(inputs)?;
+    extract::extract(&mut archives, Path::new(output), selection)
+}
+
+fn list(inputs: &[OsString]) -> Result<()> {
+    let archives = open_set(inputs)?;
+    let mut out = BufWriter::new(io::stdout().lock());
+    for entry in archives.entries() {
+        write!(out, "{}\t{}\t", entry.link.index, entry.link.volume)?;
+        let (name, _) = SHIFT_JIS.decode_without_bom_handling(entry.raw_name());
+        for character in name.chars() {
+            if character.is_control() {
+                write!(out, "{}", character.escape_default())?;
+            } else {
+                write!(out, "{character}")?;
+            }
+        }
+        writeln!(
+            out,
+            "\t{}\t{}\t{}\t{}",
+            entry.size, entry.offset, entry.header_size, entry.timestamp
+        )?;
+    }
+    out.flush()?;
+    Ok(())
 }

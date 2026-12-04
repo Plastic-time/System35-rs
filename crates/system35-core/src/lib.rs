@@ -1,7 +1,7 @@
 //! Core of a Rust reimplementation of AliceSoft's System 3.5 engine.
 //!
 //! This crate reads the files a player already owns: ALD archives, SCO
-//! scenario pages and the System39.ain side table. It depends only on the
+//! scenario pages. It depends only on the
 //! standard library and never touches windows, GPUs, audio devices or the
 //! file system layout of a particular platform. Hosts supply those through
 //! traits.
@@ -9,3 +9,5 @@
 //! Nothing here contains game data. Tests use synthetic fixtures.
 
 #![forbid(unsafe_code)]
+
+pub mod ald;

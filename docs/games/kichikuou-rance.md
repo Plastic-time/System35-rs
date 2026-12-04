@@ -1,0 +1,89 @@
+# 鬼畜王ランス (Kichikuou Rance)
+
+M0 targets the original Japanese release and its bundled scenario update.
+The repository contains engine code, synthetic fixtures, counts and hashes.
+
+## Builds
+
+| ID | Runtime / scenario set | Evidence and limits |
+|---|---|---|
+| JP-CD | Japanese distribution disc, System3.5 1.00 | ISO volume date 1998-11-09. The runtime banner says Nov 13 1996. This does not establish a 1996 first-press disc. |
+| JP-update | The same disc's bundled scenario update | A separate SA from the bundled LZH. Stored timestamp: 1996-11-14 01:24:14. |
+
+JP-CD's scenario archive has an ISO stored timestamp of
+1996-11-14 07:04:34. Both SAs contain 201 S350 pages.
+MeguLit's linear walker reports 122,314 text events per SA, including
+679,694 hiragana and 164,418 katakana characters. Strict Shift_JIS decoding
+has 39 exceptional short events in two pages containing binary-style data;
+the other 199 pages have none. This identifies the scenario as Japanese
+without treating every walker event as plain text.
+
+JP-update changes link 50 (`Cﾊｰﾚﾑ.SCO`) from 3,349 to 3,354 bytes.
+The other 200 payload hashes match JP-CD.
+
+## Archive inventory
+
+| Build | Archive | Bytes | Entries | Entry magic | SHA-256 |
+|---|---|---:|---:|---|---|
+| JP-CD | 鬼畜王GA.ALD | 29054224 | 1048 | 504d0100 (PMS) | `5ae182d7a79be5818d0df3cecf269e68a1d951fdc1c195c8f8240aa2f394eeb7` |
+| JP-CD | 鬼畜王GB.ALD | 19082256 | 174 | 504d0100 (PMS) | `5e829bee326c679995108db8fe1be5d517062e47a93b30d02772fc28bd4d3adb` |
+| JP-CD | 鬼畜王SA.ALD | 3274000 | 201 | 53333530 (S350) | `2fda9060fa41095086025009357c0df0c47674a5af8557acdc5ccfc88a059328` |
+| JP-CD | 鬼畜王WA.ALD | 2150928 | 51 | 52494646 (RIFF) | `159612c81aa858fcd54a20215e6771bc55901b7c298a4302b4fd65398b810ce1` |
+| JP-update | 鬼畜王SA.ALD | 3274000 | 201 | 53333530 (S350) | `6803ff7b17b1a06850f33f8ee5eff7b3b6f774fcd18293b6f3308addc4a668b7` |
+
+These counts refer to physical entries local to each volume. Native runtime
+evidence is documented in [ald.md](../formats/ald.md).
+JP-update's archive comes from the update LZH bundled with the disc.
+
+## Runtime identity
+
+The untouched JP-CD `SYSTEM35.EXE` is 274,432 bytes. Its SHA-256 is
+`ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811`.
+The embedded banner says System3.5 for Windows 1.00, Nov 13 1996.
+Static analysis confirms that link records select configured file slots;
+footer metadata does not select a volume. See [the instruction chain](../formats/ald.md#original-system35-volume-selection).
+
+## Validation
+
+- **pass:** five archive identities and 1,675 entry metadata records and
+  payload hashes match the registered regression fingerprints.
+- **pass:** MeguLit directly reads all five files. CLI listing and extraction
+  match every entry and payload across four complete sets.
+- **pass:** synthetic fixtures cover missing and conflicting volumes, holes,
+  high index bytes, malformed tables/headers/names/ranges, optional footers,
+  footer diagnostics, shared or overlapping payloads and extraction paths.
+
+Set `SYSTEM35_SAMPLES` to the Japanese sample root, including both JP-CD
+and JP-update. The real-game regression prints a skip message when unset.
+The checked-in manifest stores only SHA-256 values and entry counts.
+
+An optional manifest can be supplied with `SYSTEM35_EXTRA_MANIFEST`, or
+placed in the gitignored `/local/ald-hashes.txt`. Only the default path is
+optional: its absence prints a skip message. An explicitly configured path
+must be readable, including when the sample root is unset. Each row has archive SHA-256, entry count, metadata/payload
+fingerprint, and an optional diagnostic SHA-256. An omitted diagnostic
+fingerprint means no diagnostics. Extra inventory is not part of this
+release's compatibility claim.
+Every registered archive hash must appear in the selected sample tree,
+including hashes from an optional manifest. The regression constructs each
+directory's G/S/W volume sets and checks totals of 1,222 / 201 / 51 entries.
+
+To repeat the external comparison without building another project:
+
+```text
+node tools/verify-ald.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
+```
+
+The helper uses a fresh temporary extraction tree and removes it on exit.
+
+## Not tested
+
+- Game startup, scenario execution, rendering, choices, audio, menus,
+  saves and a playthrough. M1 and later milestones have not started.
+- Other native runtime builds, titles, footer signatures or packing variants.
+- PMS/RIFF/SCO content semantics and strict text decoding of every walker event.
+- Native Linux execution, Unix symlink behavior, resource-exhaustion failure
+  injection, whole-extraction rollback, and archives larger than 4 GiB.
+- Concurrent destination changes, 8.3 aliases, and footer-shaped bytes at the
+  end of an archive that does not actually have a footer.
+- Other retail disc pressings. The tested disc has 1998 volume metadata.
