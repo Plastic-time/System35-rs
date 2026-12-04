@@ -146,7 +146,8 @@ retains only the first E; an unknown first value is a typed layout error.
 `80..9f` and `e0..ff` consume two bytes; `a0..df` consume one. The second
 byte is never dispatched as an opcode or delimiter. Other ASCII ends the
 run. Zero is an unknown opcode, not EOF or an empty-message instruction.
-A dangling pair or a message with no following command is rejected.
+A dangling pair or a message with no following command reports
+`UnterminatedMessage` at the start of the message run.
 
 **Observed:** display helper `0x42482B` maps `a0..dd` through the kana table
 at `0x44A260`; space, `de` and `df` map to full-width space. This is the

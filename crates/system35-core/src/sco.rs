@@ -397,7 +397,8 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Vec<Instruc
             while c.pos < c.bytes.len() && (c.bytes[c.pos] == b' ' || c.bytes[c.pos] >= 0x80) {
                 let byte = c.byte()?;
                 if is_lead(byte) {
-                    c.byte()?;
+                    c.take(1, "message")
+                        .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
                 }
                 if marks.get(&c.pos).is_some_and(|mark| mark.0 != Mark::Code) {
                     break;

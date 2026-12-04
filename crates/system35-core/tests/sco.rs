@@ -48,6 +48,15 @@ fn conflicting_target_errors_identify_the_record_that_provided_the_reference() {
 }
 
 #[test]
+fn dangling_message_pairs_report_the_start_of_the_message_run() {
+    for (body, offset) in [(b"\x82".as_slice(), 32), (b"A\x82", 33)] {
+        let error = Page::decode(&fixture(body)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::UnterminatedMessage);
+        assert_eq!(error.offset, offset);
+    }
+}
+
+#[test]
 fn header_retains_observed_fields_name_and_padding() {
     let mut bytes = fixture(b"AR");
     bytes[31] = 0xa5;
@@ -419,7 +428,6 @@ fn truncated_operands_messages_strings_and_unknown_opcodes_are_errors() {
         b"!\xc0",
         b"!\x80\x00",
         b"DR\xc0",
-        b"\x82",
         b"MS\x41\x7ftext",
         b"MT\x82",
     ] {
