@@ -475,6 +475,23 @@ fn read_command<'a>(
                 push_operand(&mut operands, Operand::Variable(second), c)?;
             }
         }
+        [b'G', mode] if !matches!(*mode, 0 | 1 | b'S') => {
+            let first = expression::read(c)?;
+            let value = first.constant();
+            push_operand(&mut operands, Operand::Expression(first), c)?;
+            match value {
+                Some(0) => {
+                    push_operand(&mut operands, Operand::Expression(expression::read(c)?), c)?;
+                }
+                Some(_) => {}
+                None => {
+                    return Err(c.error(
+                        start,
+                        ErrorKind::InvalidOperand("runtime-dependent operand layout"),
+                    ));
+                }
+            }
+        }
         b"EE" | b"EG" => {
             let first = expression::read(c)?;
             let index = first.constant();

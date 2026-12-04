@@ -456,6 +456,17 @@ fn layout_constant_folding_uses_native_u16_arithmetic() {
 #[test]
 fn raw_mode_fallbacks_follow_the_native_consumption_rules() {
     roundtrip(b"J\xff\x40\x7f\x41\x7fJ\x04PF\xff\x40\x7fPW\xff\x41\x7f");
+    for body in [
+        b"IK\xffA".as_slice(),
+        b"SA\xff\x40\x7fA",
+        b"SF\xffA",
+        b"SI\xffA",
+        b"UC\xff\x40\x7fA",
+        b"Y\x00\xff\x7f\x40\x7fA",
+        b"ZC\x00\xff\x7f\x40\x7fA",
+    ] {
+        assert_eq!(roundtrip(body).instructions.len(), 2);
+    }
 }
 
 #[test]
@@ -615,7 +626,7 @@ fn truncated_operands_messages_strings_and_unknown_opcodes_are_errors() {
             ErrorKind::Truncated(_) | ErrorKind::UnterminatedString
         ));
     }
-    for body in [b"\0".as_slice(), b"/\x21", b"~", b"<", b"CX", b"ZZ\xff"] {
+    for body in [b"\0".as_slice(), b"/\x21", b"~", b"<"] {
         let error = Page::decode(&fixture(body)).unwrap_err();
         assert!(matches!(error.kind, ErrorKind::UnknownOpcode(_)), "{error}");
         assert_eq!(error.offset, 32);
@@ -776,4 +787,83 @@ fn bounded_mutation_and_arbitrary_input_do_not_panic() {
         let bytes = fixture(&body);
         assert!(std::panic::catch_unwind(|| Page::decode(&bytes)).is_ok());
     }
+}
+
+#[test]
+fn b_fallback_modes_always_read_six_expressions() {
+    for mode in [0, 5, 255] {
+        let mut body = vec![b'B', mode];
+        for _ in 0..6 {
+            body.extend_from_slice(b"\x40\x7f");
+        }
+        body.push(b'A');
+        assert_eq!(roundtrip(&body).instructions.len(), 2);
+    }
+}
+
+#[test]
+fn unknown_c_subcodes_keep_the_two_native_expressions() {
+    assert_eq!(roundtrip(b"C?\x40\x7f\x41\x7fA").instructions.len(), 2);
+}
+
+#[test]
+fn unknown_e_subcodes_keep_the_native_index_expression() {
+    assert_eq!(roundtrip(b"E?\x40\x7fA").instructions.len(), 2);
+}
+
+#[test]
+fn unknown_f_modes_have_no_following_script_operands() {
+    for mode in [0, 6, 255] {
+        assert_eq!(roundtrip(&[b'F', mode, b'A']).instructions.len(), 2);
+    }
+}
+
+#[test]
+fn statically_empty_native_subcode_fallbacks_preserve_the_raw_selector() {
+    for first in b"DILMNPQSUVWZ" {
+        assert_eq!(roundtrip(&[*first, b'?', b'A']).instructions.len(), 2);
+    }
+    assert_eq!(roundtrip(b"ND?A").instructions.len(), 2);
+}
+
+#[test]
+fn zd_fallback_modes_have_no_following_script_operands() {
+    for mode in [2, 255] {
+        assert_eq!(roundtrip(&[b'Z', b'D', mode, b'A']).instructions.len(), 2);
+    }
+}
+
+#[test]
+fn zt_fallback_modes_read_an_expression_instead_of_a_reference() {
+    for mode in [6, 255] {
+        assert_eq!(
+            roundtrip(&[b'Z', b'T', mode, 0x41, 0x42, 0x79, 0x7f, b'A'])
+                .instructions
+                .len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn zz_fallback_modes_have_no_following_script_operands() {
+    for mode in [9, 255] {
+        assert_eq!(roundtrip(&[b'Z', b'Z', mode, b'A']).instructions.len(), 2);
+    }
+}
+
+#[test]
+fn g_fallback_layout_is_resolved_only_for_a_constant_first_expression() {
+    assert_eq!(roundtrip(b"G\x02\x40\x7f\x41\x7fA").instructions.len(), 2);
+    assert_eq!(roundtrip(b"G\xff\x42\x7fA").instructions.len(), 2);
+    assert_eq!(
+        roundtrip(b"G\x02\x41\x41\x7a\x7f\x41\x7fA")
+            .instructions
+            .len(),
+        2
+    );
+    assert!(matches!(
+        Page::decode(&fixture(b"G\x02\x80\x7fA")).unwrap_err().kind,
+        ErrorKind::InvalidOperand("runtime-dependent operand layout")
+    ));
 }

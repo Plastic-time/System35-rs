@@ -222,21 +222,27 @@ pub(super) fn read(c: &mut Cursor<'_>) -> Result<Opcode, Error> {
 }
 
 pub(super) fn signature(opcode: Opcode, c: &Cursor<'_>) -> Result<&'static str, Error> {
-    if opcode.bytes()[0] == b'J' && opcode.bytes().get(1) != Some(&4) {
-        return Ok("E E");
-    }
-    if matches!(opcode.bytes().get(..2), Some(b"PF" | b"PW")) {
-        return Ok(if matches!(opcode.bytes().get(2), Some(2 | 3)) {
-            "E E"
-        } else {
-            "E"
-        });
-    }
     if let Some(spec) = OPCODE_SPECS
         .iter()
         .find(|spec| spec.bytes == opcode.bytes())
     {
         return Ok(spec.signature);
+    }
+    // Known families retain raw selectors and follow the native default path.
+    let fallback = match opcode.bytes() {
+        [b'B', _] => Some("E E E E E E"),
+        [b'C' | b'J', _] => Some("E E"),
+        [b'E', _] | [b'P', b'F' | b'W', _] | [b'Z', b'T', _] => Some("E"),
+        [b'N', b'D', _] | [b'Z', b'D' | b'Z', _] => Some(""),
+        [
+            b'D' | b'F' | b'I' | b'L' | b'M' | b'N' | b'P' | b'Q' | b'S' | b'U' | b'V' | b'W'
+            | b'Z',
+            _,
+        ] => Some(""),
+        _ => None,
+    };
+    if let Some(signature) = fallback {
+        return Ok(signature);
     }
     let mut bytes = Vec::new();
     bytes

@@ -190,12 +190,64 @@ helper calls above. `[]` on EE/EG means the index-dependent four E operands;
 `(E|R)` follows the O/SV rules above. Counts come from decoding every page
 once, including unreachable code. Zero means statically known only.
 
-J mode 4 has no following operands; every other raw mode reads two E.
-PF/PW modes 2/3 read two E; other modes read one E. Those determinate
-fallbacks are accepted even when the original mode only reports a diagnostic.
-Other unlisted opcode/selector combinations produce typed unknown-opcode
-errors. Raw-mode behavior outside these accepted branches is not inferred
-from a later runtime's command set.
+**Derived decoder policy:** for a recognized family, preserve the raw
+selector and follow the original handler's statically settled consumption,
+including its default branch. This rule keeps the same byte boundaries
+across all families. Unknown top-level opcodes remain typed errors. No
+later runtime is used to fill gaps. Decoding a diagnostic branch does not
+implement its diagnostic or promise that the original can execute it safely.
+
+The following complete default-path inventory supplements the fixed branches
+below. **Observed:** the addresses identify selector/default paths and
+operand reads in the pinned executable. **Derived:** the signatures count
+bytes after the named selector. Synthetic cases check exact boundaries and
+byte-identical re-encoding, including raw 00/ff boundaries where applicable.
+
+| Family / selector | Default consumption | Native evidence |
+|---|---|---|
+| B outside 1..4 | 6 E | Six reads `0x41B90A..0x41B941` precede mode dispatch; default `0x41BA07`. |
+| C unknown subtype | 2 E | Reads `0x41BD9F/0x41BDAC` precede dispatch; default `0x41C21D`. |
+| D unknown subtype | none | Diagnostic/return `0x423C5B`. |
+| E unknown subtype | E | Index read `0x41C276`; default `0x41C42C`. |
+| F outside 1..5 | none | Range test `0x420715`; default `0x420755`. |
+| I unknown subtype | none | Comparison chain ends at `0x41CDAE`. |
+| IK any raw mode | none after mode | Read `0x41C687`; default `0x41CAE7`. |
+| J any mode except 4 | 2 E | Test `0x41CDC7`; reads `0x41CDE3/0x41CDEB`. Mode 4 has none. |
+| L unknown subtype | none | Diagnostic `0x41B2DE`. |
+| M unknown subtype | none | Default `0x41DE06`. |
+| N unknown subtype | none | Default `0x4213E0`. |
+| ND unknown subtype | none | Default `0x421137`. |
+| P unknown subtype | none | Default `0x41D409`. |
+| PF outside 2/3 | E | First read `0x41D0CE`; only 2/3 read another E. |
+| PW outside 2/3 | E | First read `0x41D203`; only 2/3 read another E. |
+| Q unknown subtype | none | Default `0x41B3C3`. |
+| S unknown subtype | none | Return `0x414F73`. |
+| SA any raw mode | E after mode | Unconditional read `0x414E01`. |
+| SF any raw mode | none after mode | Mode read `0x414AF4`, no later operand read. |
+| SI any raw mode | none after mode | Mode read `0x414B45`, no later operand read. |
+| U unknown subtype | none | Diagnostic call `0x41FA1F`, then return. |
+| UC any raw mode | E after mode | Unconditional read `0x41F924`. |
+| V unknown subtype | none | Return to dispatcher at `0x41B807`. |
+| W unknown subtype | none | Default `0x4247F3`. |
+| Z unknown subtype | none | Diagnostic call `0x41EDDF`, then return. |
+| ZD outside 0/1 | none | Default `0x41E709` jumps to `0x41E783`. |
+| ZT outside 0..5 | E | Default `0x41EA4D`; mode 1 also reads E, others read R. |
+| ZZ outside 0..8 | none | Default `0x41EDD8`; ZZ0's attached unread bytes follow the separate rule above. |
+
+**Observed:** Y always reads 2 E (`0x41E0D5/0x41E0DE`); ZC always reads
+2 E (`0x41E618/0x41E620`), including unknown operation values. B's six
+reads happen before a mode-dependent stack-table lookup. Accepting its
+consumption does not reproduce that unchecked lookup. S/V defaults have no
+command action. U/Z call diagnostic helper `0x426BFE`, which may show a
+MessageBox; choosing No posts `WM_CLOSE`. These are not all silent no-ops.
+
+**Observed G conditional default:** after the raw mode and first E,
+`0x41B1C8` tests the full u16 result. Modes 02..ff except 53 (GS) read a
+second E at `0x41B1E7` only when the first result is zero. **Derived M1
+policy:** fold a constant first E using native u16 arithmetic; zero reads
+another E and nonzero does not. A dynamic first E returns typed
+`InvalidOperand("runtime-dependent operand layout")` at the G start.
+M1 does not guess runtime variables. G0, G1 and GS keep their fixed layouts.
 
 The 161 listed branches comprise 88 used branches and 73 static-only branches in each SA.
 
@@ -476,8 +528,12 @@ errors. Other allocation-failure paths have not been exhaustively injected.
 - Only the pinned Japanese runtime and two scenario archives are covered.
 - SCO execution, dynamic H/X output, ZH rendering state, native error effects,
   choice interaction, graphics, sound and saves are not implemented in M1.
-- Later magic/header variants, later command families, raw selector fallbacks
-  outside the documented accepted cases, ambiguous dynamic layouts, backward
+- The native `$` open/closed state is global (`0x438394`) across pages.
+  Writes at `0x421F5C/0x421FA4` toggle it; page loading does not reset it.
+  The linear decoder starts each page closed. M2 must use shared runtime
+  state when deciding whether `$` consumes its target.
+- Later magic/header variants, later command families, ambiguous dynamic
+  layouts (including dynamic G2+), backward
   data tables and externally supplied data extents are not covered.
 - Parsing malformed input does not emulate native out-of-bounds access or
   native unchecked CALI stacks. Allocation-failure coverage is limited to
