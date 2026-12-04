@@ -57,6 +57,93 @@ fn dangling_message_pairs_report_the_start_of_the_message_run() {
 }
 
 #[test]
+fn message_runs_stop_at_an_explicit_data_table_even_when_its_bytes_look_like_text() {
+    let mut body = vec![b'#'];
+    body.extend_from_slice(&128u32.to_le_bytes());
+    body.extend_from_slice(b"\x41\x7f");
+    body.resize(95, b'R');
+    body.push(0xa1);
+    body.extend_from_slice(&132u32.to_le_bytes());
+    body.extend_from_slice(b"\x01\0");
+    let page = roundtrip(&body);
+    let message = page.instructions.iter().find(|i| i.offset == 127).unwrap();
+    assert!(matches!(
+        message.kind,
+        InstructionKind::Message { bytes: b"\xa1", .. }
+    ));
+    assert!(
+        page.instructions
+            .iter()
+            .any(|i| i.offset == 128 && matches!(i.kind, InstructionKind::DataTable { .. }))
+    );
+}
+
+#[test]
+fn relative_targets_are_validated_against_operand_boundaries() {
+    let error = Page::decode(&fixture(b"}\x40\x7f\x01X\x41\x7f")).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ConflictingTarget(37));
+    assert_eq!(error.offset, 32);
+    roundtrip(b"}\x40\x7f\x01RX\x41\x7f");
+}
+
+#[test]
+fn data_targets_inside_a_command_operand_are_not_accepted_as_data_records() {
+    for (target, valid) in [(145u32, false), (147, true)] {
+        let mut body = vec![b'#'];
+        body.extend_from_slice(&128u32.to_le_bytes());
+        body.extend_from_slice(b"\x41\x7f@");
+        body.extend_from_slice(&144u32.to_le_bytes());
+        body.resize(96, b'R');
+        body.extend_from_slice(&136u32.to_le_bytes());
+        body.extend_from_slice(&target.to_le_bytes());
+        body.extend_from_slice(&[0; 8]);
+        body.extend_from_slice(b"X\x40\x7fR");
+        if valid {
+            roundtrip(&body);
+        } else {
+            let error = Page::decode(&fixture(&body)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::ConflictingTarget(145));
+            assert_eq!(error.offset, 128);
+        }
+    }
+}
+
+#[test]
+fn cali_underflow_is_rejected_even_if_a_later_value_refills_the_stack() {
+    let error = Page::decode(&fixture(b"X\x40\x79\x40\x7f")).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ExpressionStack);
+    assert_eq!(error.offset, 34);
+    roundtrip(b"X\x40\x41\x79\x7f");
+}
+
+#[test]
+fn native_lead_byte_edges_keep_the_second_byte_in_messages_and_strings() {
+    for lead in [0x80, 0xfd, 0xfe, 0xff] {
+        let page = roundtrip(&[lead, b'A', b'R']);
+        assert_eq!(page.instructions.len(), 2);
+        assert!(
+            matches!(&page.instructions[0].kind, InstructionKind::Message { bytes, .. } if *bytes == [lead, b'A'])
+        );
+        let page = roundtrip(&[b'M', b'T', lead, b':', b':', b'R']);
+        assert_eq!(command(&page, 0).1, &[Operand::String(&[lead, b':'])]);
+    }
+}
+
+#[test]
+fn o_selects_a_native_reference_for_constants_greater_than_one() {
+    let page = roundtrip(b"O\x42\x7f\x01\x7fA");
+    let (_, operands) = command(&page, 0);
+    let Operand::Variable(var) = operands[1] else {
+        panic!()
+    };
+    assert_eq!(
+        (var.index, var.high_bit, var.suffix),
+        (1, false, Some(0x7f))
+    );
+    assert_eq!(command(&page, 1).0, b"A");
+}
+
+#[test]
 fn header_retains_observed_fields_name_and_padding() {
     let mut bytes = fixture(b"AR");
     bytes[31] = 0xa5;
