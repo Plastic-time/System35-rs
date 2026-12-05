@@ -216,3 +216,61 @@ fn play_reports_unknown_ce_and_continues_to_halt() {
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("notice: CE effect 5"));
 }
+
+#[cfg(windows)]
+#[test]
+fn play_enters_a_menu_when_the_desktop_rejects_cursor_queries() {
+    use std::time::Duration;
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    if let Err(system35_host::font::Error::FontUnavailable(face)) = system35_host::font::Font::new()
+    {
+        eprintln!("SKIP play menu: font {face} is not installed");
+        return;
+    }
+    // One option whose label is the halt right after the menu end.
+    let mut body = b"$".to_vec();
+    body.extend((32u32 + 9).to_le_bytes());
+    body.extend(b"\x82\xa0$]ZZ\0");
+    let cleanup = game_with_body(&body);
+    let frame = cleanup.0.join("menu.png");
+    // The checkpoint keeps the window open until it is closed. Its stderr
+    // line is the success signal; the child is stopped afterwards.
+    let mut child = Command::new(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+    )
+    .arg("play")
+    .arg(&cleanup.0)
+    .args(["--at", "choice:1", "--out"])
+    .arg(&frame)
+    .arg("--runtime")
+    .arg(&runtime)
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut text = String::new();
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap();
+            if line.starts_with("checkpoint:") {
+                let _ = sender.send(());
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text
+    });
+    let reached = receiver.recv_timeout(Duration::from_secs(60)).is_ok();
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+    }
+    child.wait().unwrap();
+    let text = reader.join().unwrap();
+    assert!(reached, "{text}");
+    assert!(std::fs::metadata(&frame).unwrap().len() > 0, "{text}");
+}

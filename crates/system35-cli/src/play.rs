@@ -357,8 +357,9 @@ impl Host for PlayHost {
         if let Some(target) = menu.cursor_target() {
             let screen = self.window.client_to_screen(target).map_err(platform);
             let screen = self.effect(screen)?;
-            let start = self.window.cursor_position().map_err(platform);
-            let start = self.effect(start)?;
+            // 0x422C51 ignores a failed GetCursorPos and interpolates from an
+            // uninitialized point. Start at the target instead.
+            let start = self.window.cursor_position().unwrap_or(target);
             let mut motion =
                 system35_host::timing::CursorMotion::menu(start, target, self.clock.ticks());
             while !motion.finished() {

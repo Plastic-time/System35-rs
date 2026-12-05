@@ -168,7 +168,10 @@ change, then sets the exact target. The step count starts at 8 in the
 executable's data; the application menu (`0x411392`, `0x4113A8`,
 `0x4113BE`) offers 16, 8 and 2, and `0x41137C` turns the move off. Signed division truncates each coordinate delta.
 Hidden desktops can reject SetCursorPos; that remains a no-op rather
-than a synthetic successful pointer movement. The computed path has
+than a synthetic successful pointer movement. They can also reject
+GetCursorPos. `0x422C51` ignores that failure and interpolates from an
+uninitialized point; `play` starts at the target instead and still sets
+it, so the menu opens. The computed path has
 synthetic-clock coverage. Registry and application-menu changes to the
 enabled flag and step count remain incomplete (M5).
 
