@@ -253,10 +253,14 @@ mod tests {
 
     #[test]
     fn removes_a_partial_destination_when_the_archive_shrinks() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("system35-partial-{}", std::process::id()));
+            .join(format!("system35-partial-{}-{nonce}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let input = root.join("sampleA.ald");
         let bytes = super::test_support::fixture(
