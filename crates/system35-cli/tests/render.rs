@@ -339,19 +339,33 @@ fn both_japanese_sets_pin_twelve_indexed_and_rgba_frames() {
             fs::copy(found[index].as_ref().unwrap(), fixture.0.join(name)).unwrap();
         }
         let input = fixture.0.join("input.txt");
+        let answers = include_str!("data/kichikuou-input.txt");
+        assert_eq!(answers.matches("timer=1").count(), 2, "timer answers");
         fs::write(
             &input,
-            include_str!("data/kichikuou-input.txt").replace("timer=1", &format!("timer={timer}")),
+            answers.replace("timer=1", &format!("timer={timer}")),
         )
         .unwrap();
-        for line in include_str!("data/render-hashes.txt")
+        let rows: Vec<Vec<_>> = include_str!("data/render-hashes.txt")
             .lines()
             .filter(|line| !line.starts_with('#') && !line.is_empty())
-        {
-            let row: Vec<_> = line.split_whitespace().collect();
-            if row[0].parse::<usize>().unwrap() != set {
-                continue;
-            }
+            .map(|line| line.split_whitespace().collect())
+            .filter(|row: &Vec<_>| row[0].parse::<usize>().unwrap() == set)
+            .collect();
+        let checkpoints: Vec<_> = rows.iter().map(|row| (row[1], row[2], row.len())).collect();
+        assert_eq!(
+            checkpoints,
+            [
+                ("0", "title", 5),
+                ("1", "message:1", 5),
+                ("2", "message:2", 5),
+                ("3", "message:3", 5),
+                ("4", "choice:1", 5),
+                ("5", "pc:13:0x145:2", 5),
+            ],
+            "set{set} checkpoints"
+        );
+        for row in rows {
             let out = fixture.0.join(format!("frame-{}.png", row[1]));
             let mut args = vec![
                 "--input".to_owned(),
