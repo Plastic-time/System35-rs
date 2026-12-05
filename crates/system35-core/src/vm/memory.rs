@@ -1,0 +1,146 @@
+use super::ErrorKind;
+
+const VARIABLES: usize = 8192;
+const STRINGS: usize = 5000;
+const STRING_BYTES: usize = 50;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Alias {
+    pub base: u16,
+    pub offset: u16,
+    pub array: u16,
+}
+
+pub(super) struct Memory {
+    pub values: Vec<u16>,
+    pub aliases: Vec<Option<Alias>>,
+    pub arrays: [Vec<u16>; 256],
+    pub strings: Vec<Vec<u8>>,
+}
+
+pub(super) fn filled<T: Clone>(count: usize, value: T) -> Result<Vec<T>, ErrorKind> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(count)
+        .map_err(|_| ErrorKind::Allocation("VM memory"))?;
+    result.resize(count, value);
+    Ok(result)
+}
+
+impl Memory {
+    pub fn new() -> Result<Self, ErrorKind> {
+        Ok(Self {
+            values: filled(VARIABLES, 0)?,
+            aliases: filled(VARIABLES, None)?,
+            arrays: std::array::from_fn(|_| Vec::new()),
+            strings: filled(STRINGS, Vec::new())?,
+        })
+    }
+
+    fn address(&self, index: u16) -> Result<(Option<usize>, usize), ErrorKind> {
+        let index = usize::from(index);
+        let alias = self
+            .aliases
+            .get(index)
+            .ok_or(ErrorKind::Bounds("variable index"))?;
+        let Some(alias) = alias else {
+            return Ok((None, index));
+        };
+        let array_index = usize::from(alias.array);
+        let array = self
+            .arrays
+            .get(array_index)
+            .ok_or(ErrorKind::Bounds("array slot"))?;
+        // The native diagnostic path falls back to the original scalar.
+        if array.is_empty() {
+            return Ok((None, index));
+        }
+        let base = *self
+            .values
+            .get(usize::from(alias.base))
+            .ok_or(ErrorKind::Bounds("array base variable"))?;
+        let element = usize::from(base) + usize::from(alias.offset);
+        // Native DC reserves two extra words but normal access permits <= N.
+        if element > array.len() - 2 {
+            return Ok((None, 0));
+        }
+        Ok((Some(array_index), element))
+    }
+
+    pub fn read(&self, index: u16) -> Result<u16, ErrorKind> {
+        let (array, element) = self.address(index)?;
+        Ok(match array {
+            Some(array) => self.arrays[array][element],
+            None => self.values[element],
+        })
+    }
+
+    pub fn write(&mut self, index: u16, value: u16) -> Result<(), ErrorKind> {
+        let (array, element) = self.address(index)?;
+        match array {
+            Some(array) => self.arrays[array][element] = value,
+            None => self.values[element] = value,
+        }
+        Ok(())
+    }
+
+    pub fn allocate(&mut self, slot: u16, count: u16) -> Result<(), ErrorKind> {
+        let array = self
+            .arrays
+            .get_mut(usize::from(slot))
+            .ok_or(ErrorKind::Bounds("array slot"))?;
+        *array = if count == 0 {
+            Vec::new()
+        } else {
+            filled(usize::from(count) + 2, 0)?
+        };
+        Ok(())
+    }
+
+    pub fn fill(&mut self, variable: u16, count: u16, value: u16) -> Result<(), ErrorKind> {
+        let alias = self
+            .aliases
+            .get(usize::from(variable))
+            .and_then(|alias| *alias)
+            .ok_or(ErrorKind::Bounds("DF requires an array reference"))?;
+        let start = usize::from(alias.offset);
+        let end = start + usize::from(count);
+        self.arrays
+            .get_mut(usize::from(alias.array))
+            .and_then(|array| array.get_mut(start..end))
+            .ok_or(ErrorKind::Bounds("array fill range"))?
+            .fill(value);
+        Ok(())
+    }
+
+    pub fn string(&self, slot: u16) -> Result<&[u8], ErrorKind> {
+        slot.checked_sub(1)
+            .and_then(|slot| self.strings.get(usize::from(slot)))
+            .map(Vec::as_slice)
+            .ok_or(ErrorKind::Bounds("string slot"))
+    }
+
+    pub fn set_string(&mut self, slot: u16, bytes: &[u8]) -> Result<(), ErrorKind> {
+        if bytes.len() >= STRING_BYTES {
+            return Err(ErrorKind::Bounds("string exceeds its slot"));
+        }
+        let destination = slot
+            .checked_sub(1)
+            .and_then(|slot| self.strings.get_mut(usize::from(slot)))
+            .ok_or(ErrorKind::Bounds("string slot"))?;
+        destination.clear();
+        destination
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| ErrorKind::Allocation("string slot"))?;
+        destination.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub fn copy_string(&mut self, destination: u16, source: u16) -> Result<(), ErrorKind> {
+        let mut bytes = [0; STRING_BYTES];
+        let source = self.string(source)?;
+        let length = source.len();
+        bytes[..length].copy_from_slice(source);
+        self.set_string(destination, &bytes[..length])
+    }
+}

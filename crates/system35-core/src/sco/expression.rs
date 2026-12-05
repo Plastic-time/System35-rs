@@ -136,6 +136,12 @@ impl Expression {
     }
 
     pub fn constant(&self) -> Option<u16> {
+        self.evaluate(|_| None)
+    }
+
+    /// Evaluate CALI with values supplied by the runtime's variable bank.
+    /// Invalid token stacks or unavailable variables return `None`.
+    pub fn evaluate(&self, mut variable: impl FnMut(u16) -> Option<u16>) -> Option<u16> {
         let mut values = [0u16; MAX_EXPRESSION_DEPTH];
         let mut depth = 0;
         for token in &self.tokens {
@@ -144,7 +150,10 @@ impl Expression {
                     *values.get_mut(depth)? = value;
                     depth += 1;
                 }
-                Token::Variable { .. } => return None,
+                Token::Variable { index, .. } => {
+                    *values.get_mut(depth)? = variable(index)?;
+                    depth += 1;
+                }
                 Token::Operator(op) => {
                     depth = depth.checked_sub(2)?;
                     let left = values[depth];

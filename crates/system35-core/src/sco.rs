@@ -278,6 +278,17 @@ impl<'a> Cursor<'a> {
 }
 
 impl<'a> Page<'a> {
+    /// Read a bounded body span for commands that address scenario data.
+    pub fn data(&self, offset: u32, length: usize) -> Result<&'a [u8], Error> {
+        let start = offset as usize;
+        let end = start.checked_add(length);
+        if start < self.header.header_size as usize {
+            return Err(self.encoding_error(start, ErrorKind::InvalidTarget(offset)));
+        }
+        end.and_then(|end| self.instructions.source.get(start..end))
+            .ok_or_else(|| self.encoding_error(start, ErrorKind::InvalidTarget(offset)))
+    }
+
     pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
         let mut c = Cursor {
             bytes,

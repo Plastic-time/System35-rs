@@ -1,6 +1,7 @@
 # 鬼畜王ランス (Kichikuou Rance)
 
 M0 and M1 target the original Japanese release and its bundled scenario update.
+The initial M2 execution subset is tested on JP-CD.
 The repository contains engine code, synthetic fixtures, counts and hashes.
 
 ## Builds
@@ -99,10 +100,17 @@ node tools/verify-sco.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
 The comparison uses the supplied reader directly. It reports all documented
 data-region differences, raw line-grouping differences and opcode counts.
 
+The startup VM reaches 54 font-cache literal events on JP-CD, then stops at
+the unimplemented `LP` command on page 33 at `0x99d`. These are offscreen
+font-cache initialization strings, not story dialogue. A limited eight-event
+run exits successfully. All 54 reached events match `sco text` by executed
+page and offset. See [VM evidence and limits](../formats/vm.md).
+
 ## Not tested
 
-- Game startup, scenario execution, rendering, choice interaction, audio,
-  menus, saves and a playthrough. M2 and later milestones have not started.
+- Native game startup and runtime message order, JP-update execution,
+  choice interaction, rendering, audio, menus, saves and a playthrough.
+  Scenario execution beyond the documented startup subset is incomplete.
 - Other native runtime builds, titles, footer signatures or packing variants.
 - PMS/RIFF content semantics and runtime SCO command effects. M1 decodes
   operands and data boundaries; it does not execute them.

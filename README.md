@@ -5,9 +5,10 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M1 done. The CLI lists and extracts
-ALD archive sets, disassembles SCO pages and prints their static text. It
-does not run a game yet. See [Milestones](#milestones).
+**Status:** M1 done; M2 in progress. The CLI lists and extracts ALD archive
+sets, disassembles SCO pages and prints their static text. The initial VM
+executes startup code and emits literal text. It stops at unsupported
+commands. A complete game cannot be played yet. See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
 at a copy of the game you own.
@@ -78,6 +79,21 @@ H/X insertions or execute choices.
 Both Japanese scenario sets re-encode byte-identically on all 201 pages.
 See [SCO evidence and opcode coverage](docs/formats/sco.md) for supported
 headers, original-runtime addresses, code/data boundaries and text comparison.
+
+## Execute startup code
+
+```text
+cargo run -p system35-cli -- run <game-data-dir> --max-lines 8 --trace
+```
+
+The data directory must contain the scenario ALD volumes. Execution starts
+at the native entry, follows calls and jumps, and prints reached literal
+events. The first events in Kichikuou Rance initialize an offscreen font
+cache. They are not story dialogue. `--max-lines` stops after N events;
+`--trace` prints page/offset/instruction records to stderr. The display code
+page defaults to Shift_JIS and can be selected with `--encoding`.
+See [the VM subset and host substitutions](docs/formats/vm.md) for current
+limits, error reporting and `--step-limit`.
 
 ## License
 
