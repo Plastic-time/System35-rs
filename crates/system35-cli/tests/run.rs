@@ -340,23 +340,37 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
             let input =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kichikuou-input.txt");
             let mut args = args;
-            args.extend(["--input", input.to_str().unwrap()]);
+            args.extend(["--input", input.to_str().unwrap(), "--trace"]);
             let output = run(&directory, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let summary: Vec<_> = stderr
+                .lines()
+                .filter(|line| !line.starts_with("trace\t"))
+                .collect();
             assert_eq!(
                 output.status.code(),
                 Some(if choices == 1 { 4 } else { 3 }),
-                "{output:?}"
+                "{summary:?}"
             );
             assert_eq!(
                 output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
                 lines
             );
             assert_eq!(format!("{:x}", Sha256::digest(&output.stdout)), hash);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=60 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{stderr}");
+            assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=60 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{summary:?}");
             let partial_writes = choices * 2;
-            assert!(stderr.contains(&format!("coverage: QP executed={partial_writes} stubbed={partial_writes} unimplemented=0")), "{stderr}");
+            assert!(stderr.contains(&format!("coverage: QP executed={partial_writes} stubbed={partial_writes} unimplemented=0")), "{summary:?}");
             assert!(!stderr.contains("unimplemented=1"));
+            // Off-screen draws include the benchmark labels fed by the timer answers.
+            let draws: String = stderr
+                .lines()
+                .filter(|line| line.starts_with("draw\t"))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(draws.as_bytes())),
+                "9e54c349b27f824f38704730cf2d97a40e080523b761767ed847746402efd6b8"
+            );
         }
         eprintln!(
             "VM regression set {index}: 221 messages to first choice; 235 messages with --choices 5"
