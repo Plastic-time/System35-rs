@@ -200,8 +200,14 @@ impl PlayHost {
     }
 
     fn present(&mut self) -> std::result::Result<(), ErrorKind> {
+        self.window.set_frozen(self.scene.frozen());
         if self.scene.frozen() {
-            return Ok(());
+            let viewport = self.scene.viewport();
+            let result = self
+                .window
+                .set_viewport_size((viewport.width, viewport.height))
+                .map_err(platform);
+            return self.effect(result);
         }
         let frame = self.scene.frame();
         let frame = self.effect(frame)?;
@@ -308,6 +314,7 @@ impl Host for PlayHost {
                 keys: &mut self.keys,
             };
             let result = self.scene.animate(op, values, &mut driver);
+            self.window.set_frozen(self.scene.frozen());
             if self.trace {
                 eprintln!(
                     "effect end {} 0x{:x} {op} ticks={}",

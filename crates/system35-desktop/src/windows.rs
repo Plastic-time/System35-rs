@@ -250,6 +250,7 @@ struct Events {
     buttons: Cell<u16>,
     keys: RefCell<[bool; 256]>,
     buffer: RefCell<Option<Buffer>>,
+    frozen: Cell<bool>,
     failure: Cell<Option<Error>>,
 }
 
@@ -267,6 +268,7 @@ impl Default for Events {
             buttons: Cell::new(0),
             keys: RefCell::new([false; 256]),
             buffer: RefCell::new(None),
+            frozen: Cell::new(false),
             failure: Cell::new(None),
         }
     }
@@ -404,6 +406,7 @@ impl Window {
     /// size resizes and recenters the client; a user resize is retained.
     pub fn present(&self, frame: &Frame) -> Result<(), Error> {
         let handle = self.handle()?;
+        self.events.frozen.set(false);
         if frame.width == 0
             || frame.height == 0
             || frame.width > MAX_SIDE
@@ -475,6 +478,26 @@ impl Window {
 
     pub fn client_size(&self) -> (u32, u32) {
         self.events.client.get()
+    }
+
+    pub fn set_frozen(&self, frozen: bool) {
+        self.events.frozen.set(frozen);
+    }
+
+    pub fn set_viewport_size(&self, size: (u32, u32)) -> Result<(), Error> {
+        if size.0 == 0
+            || size.1 == 0
+            || size.0 > MAX_SIDE
+            || size.1 > MAX_SIDE
+            || u64::from(size.0) * u64::from(size.1) > MAX_PIXELS as u64
+        {
+            return Err(Error::FrameDimensions);
+        }
+        let handle = self.handle()?;
+        if self.events.logical.replace(size) != size {
+            resize_centered(handle, size)?;
+        }
+        Ok(())
     }
 
     pub fn cursor_position(&self) -> Result<(i32, i32), Error> {
@@ -700,6 +723,11 @@ unsafe fn paint(handle: HWND, events: &Events) -> Result<(), Error> {
         let dc = BeginPaint(handle, &mut paint);
         let result = if dc.is_null() {
             Err(last_error("BeginPaint"))
+        } else if events.frozen.get() {
+            check(
+                FillRect(dc, &paint.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH),
+                "FillRect",
+            )
         } else if let Some(buffer) = events.buffer.borrow().as_ref() {
             let client = events.client.get();
             if client.0 == 0 || client.1 == 0 {

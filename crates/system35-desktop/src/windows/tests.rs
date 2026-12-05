@@ -51,6 +51,32 @@ fn window_buffer_rejects_mismatched_frames_before_borrowing_dib_memory() {
     });
 }
 
+#[test]
+fn window_frozen_white_frame_repaints_black_on_expose_and_viewport_resize() {
+    on_hidden_desktop(|| {
+        let window = Window::new().unwrap();
+        let mut white = frame(160, 100);
+        white.palette = [[255; 3]; 256];
+        window.present(&white).unwrap();
+        assert_eq!(pixel(&window, 0, 0), [255; 3]);
+        window.set_frozen(true);
+        assert_eq!(
+            pixel(&window, 0, 0),
+            [255; 3],
+            "freezing alone does not submit black"
+        );
+        resize(&window, (180, 110));
+        window.pump().unwrap();
+        assert_eq!(pixel(&window, 0, 0), [0; 3]);
+        window.set_viewport_size((196, 120)).unwrap();
+        window.pump().unwrap();
+        assert_eq!(client_size(&window), (196, 120));
+        assert_eq!(pixel(&window, 195, 119), [0; 3]);
+        window.present(&white).unwrap();
+        assert_eq!(pixel(&window, 0, 0), [255; 3]);
+    });
+}
+
 fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
     if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP: window tests require an isolated desktop (SYSTEM35_TEST_DESKTOP)");

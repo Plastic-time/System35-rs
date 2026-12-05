@@ -81,6 +81,11 @@ mod unsupported {
         pub fn cursor_position(&self) -> Result<(i32, i32), Error> {
             Err(Error::WindowsOnly)
         }
+
+        pub fn set_frozen(&self, _: bool) {}
+        pub fn set_viewport_size(&self, _: (u32, u32)) -> Result<(), Error> {
+            Err(Error::WindowsOnly)
+        }
         pub fn set_cursor_position(&self, _: (i32, i32)) -> Result<bool, Error> {
             Err(Error::WindowsOnly)
         }
