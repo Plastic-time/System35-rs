@@ -1,6 +1,10 @@
 //! Real-time input loops, independent of a platform window.
 
-use crate::{Error, input::KeyRepeat, timing};
+use crate::{
+    Error,
+    input::{KeyRepeat, MenuInput, MenuUpdate},
+    timing,
+};
 
 /// Retain logical indices actually submitted by CE, independently of other
 /// changes already made to its source DIB before the partial submissions.
@@ -165,6 +169,49 @@ pub fn y3(window: &mut impl Window, frames: u16, interrupt: bool) -> Result<u16,
     Ok(input)
 }
 
+/// The system cursor and menu pointer of a window, in client coordinates.
+pub trait MenuWindow: Window {
+    fn client_to_screen(&self, point: (i32, i32)) -> Result<(i32, i32), Error>;
+    /// None when the desktop rejects GetCursorPos.
+    fn cursor_position(&self) -> Option<(i32, i32)>;
+    /// A rejected SetCursorPos is a native no-op, not an error.
+    fn set_cursor_position(&mut self, point: (i32, i32)) -> Result<(), Error>;
+    /// Client pointer and button mask, as `0x4223F6` samples them.
+    fn menu_pointer(&self) -> [u16; 3];
+}
+
+/// `0x4224A6` calls `0x422C41` when a menu opens with the cursor outside it.
+pub fn enter_menu(window: &mut impl MenuWindow, menu: &mut MenuInput) -> Result<(), Error> {
+    let Some(target) = menu.cursor_target() else {
+        return Ok(());
+    };
+    let screen = window.client_to_screen(target)?;
+    // 0x422C51 ignores a failed GetCursorPos and interpolates from an
+    // uninitialized point. Start at the target instead.
+    let start = window.cursor_position().unwrap_or(target);
+    let mut motion = timing::CursorMotion::menu(start, target, window.ticks());
+    while !motion.finished() {
+        if let Some(point) = motion.poll(window.ticks()) {
+            window.set_cursor_position(point)?;
+        } else {
+            window.idle();
+        }
+    }
+    menu.cursor_moved(screen.1);
+    Ok(())
+}
+
+/// One pass of the `0x4223F6` loop after the caller pumped and refreshed
+/// the geometry. `0x4221C5` sees an inactive window as no input.
+pub fn poll_menu(window: &impl MenuWindow, menu: &mut MenuInput) -> MenuUpdate {
+    menu.poll_active(
+        window.ticks(),
+        window.menu_pointer(),
+        window.key(3),
+        window.active(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +261,9 @@ mod tests {
         current: Sample,
         samples: VecDeque<Sample>,
         polls: u32,
+        cursor: Option<(i32, i32)>,
+        moves: Vec<(i32, i32)>,
+        pointer: [u16; 3],
     }
     impl Fake {
         fn new(samples: impl IntoIterator<Item = Sample>) -> Self {
@@ -222,6 +272,9 @@ mod tests {
                 current: Sample::default(),
                 samples: samples.into_iter().collect(),
                 polls: 0,
+                cursor: None,
+                moves: Vec::new(),
+                pointer: [0; 3],
             }
         }
     }
@@ -256,6 +309,56 @@ mod tests {
         fn idle(&mut self) {
             self.now = self.now.wrapping_add(1);
         }
+    }
+    impl MenuWindow for Fake {
+        fn client_to_screen(&self, point: (i32, i32)) -> Result<(i32, i32), Error> {
+            Ok((point.0 + 1000, point.1 + 500))
+        }
+        fn cursor_position(&self) -> Option<(i32, i32)> {
+            self.cursor
+        }
+        fn set_cursor_position(&mut self, point: (i32, i32)) -> Result<(), Error> {
+            self.moves.push(point);
+            Ok(())
+        }
+        fn menu_pointer(&self) -> [u16; 3] {
+            self.pointer
+        }
+    }
+    fn outside_menu() -> MenuInput {
+        MenuInput::new(crate::Rect::new(10, 10, 100, 61), 20, 3, [0, 0, 0]).unwrap()
+    }
+    #[test]
+    fn menu_entry_moves_in_client_space_and_keeps_the_screen_row() {
+        let mut window = Fake::new([]);
+        window.cursor = Some((-80, 20));
+        let mut menu = outside_menu();
+        enter_menu(&mut window, &mut menu).unwrap();
+        assert_eq!(window.moves.len(), 9);
+        assert_eq!(window.moves[0], (-80, 20));
+        assert_eq!(window.moves[4], (-11, 20));
+        assert_eq!(window.moves[8], (59, 20));
+        // The pointer reaches the client target, whose y differs from the
+        // retained screen y, so the first poll recomputes the row.
+        window.pointer = [59, 20, 0];
+        assert_eq!(poll_menu(&window, &mut menu).highlight, Some(0));
+    }
+    #[test]
+    fn menu_entry_starts_at_the_target_when_the_cursor_is_unreadable() {
+        let mut window = Fake::new([]);
+        let mut menu = outside_menu();
+        enter_menu(&mut window, &mut menu).unwrap();
+        assert_eq!(window.moves, [(59, 20); 9]);
+    }
+    #[test]
+    fn menu_polls_pass_focus_loss_to_the_native_helper() {
+        let mut window = Fake::new([]);
+        window.pointer = [20, 50, 0];
+        let mut menu =
+            MenuInput::new(crate::Rect::new(10, 10, 100, 61), 20, 3, window.pointer).unwrap();
+        assert_eq!(poll_menu(&window, &mut menu).highlight, Some(2));
+        window.current.active = false;
+        assert_eq!(poll_menu(&window, &mut menu).highlight, Some(0));
     }
     #[test]
     fn waits_use_unsigned_absolute_deadlines_and_expired_ce_still_polls() {

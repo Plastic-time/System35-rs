@@ -73,6 +73,23 @@ impl system35_host::live::Window for Input<'_> {
         thread::sleep(Duration::from_millis(1));
     }
 }
+impl system35_host::live::MenuWindow for Input<'_> {
+    fn client_to_screen(&self, point: (i32, i32)) -> std::result::Result<(i32, i32), Error> {
+        self.window.client_to_screen(point).map_err(platform)
+    }
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        self.window.cursor_position().ok()
+    }
+    fn set_cursor_position(&mut self, point: (i32, i32)) -> std::result::Result<(), Error> {
+        self.window
+            .set_cursor_position(point)
+            .map(drop)
+            .map_err(platform)
+    }
+    fn menu_pointer(&self) -> [u16; 3] {
+        self.window.menu_client_pointer()
+    }
+}
 fn poll_key(
     window: &mut Window,
     clock: &Clock,
@@ -240,13 +257,17 @@ impl PlayHost {
             .ok_or(ErrorKind::Bounds("desktop menu"))?
             .geometry(rect, row);
         self.effect(result)?;
-        let pointer = self.window.menu_client_pointer();
-        let keys = self.window.key(3);
-        let update = self
+        let menu = self
             .menu
             .as_mut()
-            .ok_or(ErrorKind::Bounds("desktop menu"))?
-            .poll_active(self.clock.ticks(), pointer, keys, self.window.active());
+            .ok_or(ErrorKind::Bounds("desktop menu"))?;
+        let update = system35_host::live::poll_menu(
+            &Input {
+                window: &mut self.window,
+                clock: &self.clock,
+            },
+            menu,
+        );
         self.menu_state = self.menu.as_ref().unwrap().state();
         if update.highlight != self.highlighted {
             let result = self.scene.set_highlight(self.highlighted, update.highlight);
@@ -354,24 +375,14 @@ impl Host for PlayHost {
             self.menu_state,
         );
         let mut menu = self.effect(result)?;
-        if let Some(target) = menu.cursor_target() {
-            let screen = self.window.client_to_screen(target).map_err(platform);
-            let screen = self.effect(screen)?;
-            // 0x422C51 ignores a failed GetCursorPos and interpolates from an
-            // uninitialized point. Start at the target instead.
-            let start = self.window.cursor_position().unwrap_or(target);
-            let mut motion =
-                system35_host::timing::CursorMotion::menu(start, target, self.clock.ticks());
-            while !motion.finished() {
-                if let Some(point) = motion.poll(self.clock.ticks()) {
-                    let result = self.window.set_cursor_position(point).map_err(platform);
-                    self.effect(result)?;
-                } else {
-                    thread::sleep(Duration::from_millis(1));
-                }
-            }
-            menu.cursor_moved(screen.1);
-        }
+        let result = system35_host::live::enter_menu(
+            &mut Input {
+                window: &mut self.window,
+                clock: &self.clock,
+            },
+            &mut menu,
+        );
+        self.effect(result)?;
         self.menu = Some(menu);
         self.highlighted = None;
         self.choose()?;
