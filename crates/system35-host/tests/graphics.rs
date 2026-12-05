@@ -155,6 +155,17 @@ fn opaque_copies_use_memmove_while_masked_copies_preserve_native_forward_order()
 }
 
 #[test]
+fn masked_copies_skip_source_pixels_equal_to_the_key() {
+    let mut surface = Surface::new(8, 2).unwrap();
+    for x in 0..8 {
+        surface.fill(Rect::new(x, 0, 1, 1), x as u8 + 1);
+    }
+    surface.fill(Rect::new(0, 1, 8, 1), 9);
+    surface.copy(Rect::new(0, 0, 4, 1), 0, 1, Some(2)).unwrap();
+    assert_eq!(&surface.pixels()[8..], &[1, 9, 3, 4, 9, 9, 9, 9]);
+}
+
+#[test]
 fn native_fades_have_eight_signed_integer_steps_and_reject_other_step_numbers() {
     let mut a = [[0; 3]; 256];
     let mut b = [[255; 3]; 256];
