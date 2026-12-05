@@ -88,6 +88,13 @@ impl RenderHost {
     }
 }
 
+/// The original shows a dialog for this; the CLI reports it on stderr.
+pub(super) fn report_unavailable_effect(scene: &mut Scene) {
+    if let Some(effect) = scene.take_unavailable_effect() {
+        eprintln!("notice: CE effect {effect} is unavailable in this runtime");
+    }
+}
+
 impl Host for RenderHost {
     fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
     fn graphics(
@@ -97,17 +104,17 @@ impl Host for RenderHost {
         _: Option<&[u8]>,
     ) -> std::result::Result<GraphicResult, ErrorKind> {
         let images = &mut self.images;
-        self.scene
-            .command(op, values, |id| load_image(images, id))
-            .map_err(|error| {
-                let kind = if matches!(error, Error::Unsupported(_)) {
-                    ErrorKind::Unimplemented(op)
-                } else {
-                    ErrorKind::HostUnavailable("graphics")
-                };
-                self.failure = Some(error);
-                kind
-            })
+        let result = self.scene.command(op, values, |id| load_image(images, id));
+        report_unavailable_effect(&mut self.scene);
+        result.map_err(|error| {
+            let kind = if matches!(error, Error::Unsupported(_)) {
+                ErrorKind::Unimplemented(op)
+            } else {
+                ErrorKind::HostUnavailable("graphics")
+            };
+            self.failure = Some(error);
+            kind
+        })
     }
     fn text(&mut self, draw: &TextDraw) -> std::result::Result<(), ErrorKind> {
         let result = self.scene.text(draw);

@@ -327,6 +327,7 @@ impl Host for PlayHost {
                 keys: &mut self.keys,
             };
             let result = self.scene.animate(op, values, &mut driver);
+            crate::render::report_unavailable_effect(&mut self.scene);
             self.window.set_frozen(self.scene.frozen());
             if self.trace {
                 eprintln!(
@@ -340,6 +341,7 @@ impl Host for PlayHost {
         }
         let images = &mut self.images;
         let result = self.scene.command(op, values, |id| load_image(images, id));
+        crate::render::report_unavailable_effect(&mut self.scene);
         let result = self.effect(result)?;
         if matches!(
             op.bytes(),

@@ -59,6 +59,7 @@ pub struct Scene {
     font_face: String,
     font: Option<font::Font>,
     missing_images: Vec<u16>,
+    unavailable_effect: Option<u16>,
 }
 
 impl Scene {
@@ -102,6 +103,7 @@ impl Scene {
             font_face: "MS PGothic".to_owned(),
             font: None,
             missing_images: Vec::new(),
+            unavailable_effect: None,
         })
     }
 
@@ -132,6 +134,12 @@ impl Scene {
     }
     pub fn missing_images(&self) -> &[u16] {
         &self.missing_images
+    }
+
+    /// A CE effect outside 1..4 from the last command. `0x418B34` shows a
+    /// notice for it and the scenario continues; the caller reports it.
+    pub fn take_unavailable_effect(&mut self) -> Option<u16> {
+        self.unavailable_effect.take()
     }
 
     pub fn frame(&self) -> Result<Frame, Error> {
@@ -198,7 +206,7 @@ impl Scene {
             }
             (b"CE", &[sx, sy, w, h, dx, dy, effect, _, interrupt]) => {
                 if !(1..=4).contains(&effect) {
-                    eprintln!("notice: CE effect {effect} is unavailable in this runtime");
+                    self.unavailable_effect = Some(effect);
                     return Ok(GraphicResult::Value(0));
                 }
                 let schedule =
@@ -341,7 +349,7 @@ impl Scene {
                 return Ok(GraphicResult::Value(0));
             }
             (b"CE", &[_, _, _, _, _, _, effect, _, _]) => {
-                eprintln!("notice: CE effect {effect} is unavailable in this runtime");
+                self.unavailable_effect = Some(effect);
                 return Ok(GraphicResult::Value(0));
             }
             (b"EC", &[0]) => self.surface.fill(self.viewport, self.color(0)?),

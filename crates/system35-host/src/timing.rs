@@ -510,6 +510,8 @@ mod tests {
                 scene.animate(opcode(b"CE"), &args, &mut host).unwrap(),
                 GraphicResult::Value(0)
             );
+            assert_eq!(scene.take_unavailable_effect(), Some(effect));
+            assert_eq!(scene.take_unavailable_effect(), None);
             assert_eq!(scene.frame().unwrap().indices, before);
             assert_eq!((host.frames.len(), host.polls), (0, 0));
             assert_eq!(
@@ -518,6 +520,7 @@ mod tests {
                     .unwrap(),
                 GraphicResult::Value(0)
             );
+            assert_eq!(scene.take_unavailable_effect(), Some(effect));
             assert_eq!(scene.frame().unwrap().indices, before);
         }
     }
