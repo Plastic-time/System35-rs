@@ -513,6 +513,7 @@ fn missing_host_capabilities_are_not_memory_bounds_errors() {
         let mut vm = Vm::new(20).unwrap();
         let error = execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap_err();
         assert!(error.to_string().contains("host unavailable:"), "{error}");
+        assert!(matches!(error.kind, ErrorKind::HostUnavailable(_)));
     }
 }
 
