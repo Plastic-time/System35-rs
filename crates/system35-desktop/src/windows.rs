@@ -601,6 +601,13 @@ impl Window {
 
     /// A non-input desktop may reject SetCursorPos. Retain that native no-op.
     pub fn set_cursor_position(&self, point: (i32, i32)) -> Result<bool, Error> {
+        let (x, y) = self.client_to_screen(point)?;
+        // SAFETY: this call receives integral screen coordinates and retains
+        // no pointers. A non-input desktop rejects cursor movement natively.
+        Ok(unsafe { SetCursorPos(x, y) } != 0)
+    }
+
+    pub fn client_to_screen(&self, point: (i32, i32)) -> Result<(i32, i32), Error> {
         let handle = self.handle()?;
         let mut point = POINT {
             x: point.0,
@@ -610,7 +617,7 @@ impl Window {
         // SetCursorPos receives screen coordinates and retains no pointers.
         unsafe {
             check(ClientToScreen(handle, &mut point), "ClientToScreen")?;
-            Ok(SetCursorPos(point.x, point.y) != 0)
+            Ok((point.x, point.y))
         }
     }
 

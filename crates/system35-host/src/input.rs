@@ -135,6 +135,10 @@ impl MenuInput {
     pub fn cursor_target(&self) -> Option<(i32, i32)> {
         self.cursor_target
     }
+    /// The native entry path retains the converted target's screen y.
+    pub fn cursor_moved(&mut self, screen_y: i32) {
+        self.previous_y = screen_y;
+    }
     pub fn state(&self) -> MenuState {
         self.state
     }
@@ -274,6 +278,16 @@ impl MenuInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_motion_on_the_same_row_recomputes_inside_after_screen_conversion() {
+        let mut menu = MenuInput::new(Rect::new(10, 10, 100, 61), 20, 3, [0, 20, 0]).unwrap();
+        assert_eq!(menu.cursor_target(), Some((59, 20)));
+        menu.cursor_moved(250);
+        assert_eq!(menu.poll(0, [59, 20, 0], 0).highlight, Some(0));
+        assert_eq!(menu.poll(1, [59, 20, 16], 0).answer, None);
+        assert_eq!(menu.poll(2, [59, 20, 0], 0).answer, Some(1));
+    }
 
     #[test]
     fn menu_focus_loss_resets_the_selected_row_without_mouse_movement() {

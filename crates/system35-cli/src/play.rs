@@ -353,8 +353,10 @@ impl Host for PlayHost {
             self.window.menu_client_pointer(),
             self.menu_state,
         );
-        let menu = self.effect(result)?;
+        let mut menu = self.effect(result)?;
         if let Some(target) = menu.cursor_target() {
+            let screen = self.window.client_to_screen(target).map_err(platform);
+            let screen = self.effect(screen)?;
             let start = self.window.cursor_position().map_err(platform);
             let start = self.effect(start)?;
             let mut motion =
@@ -367,6 +369,7 @@ impl Host for PlayHost {
                     thread::sleep(Duration::from_millis(1));
                 }
             }
+            menu.cursor_moved(screen.1);
         }
         self.menu = Some(menu);
         self.highlighted = None;

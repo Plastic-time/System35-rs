@@ -93,6 +93,9 @@ mod unsupported {
         pub fn set_cursor_position(&self, _: (i32, i32)) -> Result<bool, Error> {
             Err(Error::WindowsOnly)
         }
+        pub fn client_to_screen(&self, _: (i32, i32)) -> Result<(i32, i32), Error> {
+            Err(Error::WindowsOnly)
+        }
 
         pub fn pointer_sample(&self) -> Option<[u16; 3]> {
             None
