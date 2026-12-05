@@ -1,7 +1,7 @@
 use system35_core::sco::{
     BinaryOp, ExecutablePage, Expression, IntegerEncoding, Opcode, Page, Token, VariableEncoding,
 };
-use system35_core::vm::{ErrorKind, Event, Host, Vm};
+use system35_core::vm::{ChoiceOption, ErrorKind, Event, GraphicResult, Host, TextDraw, Vm};
 
 #[derive(Default)]
 struct Clock(u32);
@@ -47,6 +47,143 @@ fn execute(
             Event::Halt => return Ok(messages),
         }
     }
+}
+
+#[derive(Default)]
+struct GraphicsHost {
+    text: Vec<(u16, u16, Vec<u8>)>,
+    menus: usize,
+    closed: usize,
+    clears: usize,
+    fail: bool,
+}
+impl Host for GraphicsHost {
+    fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+    fn ticks(&self) -> u32 {
+        0
+    }
+    fn advance(&mut self, _: u32) {}
+    fn random(&mut self, _: u16) -> u16 {
+        1
+    }
+    fn graphics(
+        &mut self,
+        opcode: Opcode,
+        _: &[u16],
+        _: Option<&[u8]>,
+    ) -> Result<GraphicResult, ErrorKind> {
+        if self.fail {
+            return Err(ErrorKind::HostUnavailable("synthetic graphics"));
+        }
+        Ok(if opcode.bytes() == b"PF\0" {
+            GraphicResult::Value(37)
+        } else {
+            GraphicResult::Done
+        })
+    }
+    fn text(&mut self, draw: &TextDraw) -> Result<(), ErrorKind> {
+        self.text.push((draw.x, draw.y, draw.bytes.clone()));
+        Ok(())
+    }
+    fn menu(&mut self, options: &[ChoiceOption]) -> Result<(), ErrorKind> {
+        assert_eq!(options.len(), 1);
+        self.menus += 1;
+        Ok(())
+    }
+    fn menu_closed(&mut self) -> Result<(), ErrorKind> {
+        self.closed += 1;
+        Ok(())
+    }
+    fn text_cleared(&mut self) -> Result<(), ErrorKind> {
+        self.clears += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn graphics_hosts_receive_visible_and_offscreen_text_before_the_event() {
+    let bytes = page(0, b"\x82\xa0T\x40\x7f\x40\x7f\x82\xa2ZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = GraphicsHost::default();
+    loop {
+        match vm.step(&page, &mut host).unwrap() {
+            Event::Message { .. } => assert_eq!(host.text, vec![(16, 300, vec![0x82, 0xa0])]),
+            Event::Draw(_) => assert_eq!(host.text[1], (0, 0, vec![0x82, 0xa2])),
+            Event::Halt => break,
+            _ => {}
+        }
+    }
+    assert_eq!(host.text.len(), 2);
+}
+
+#[test]
+fn completed_graphics_are_not_stubs_and_returned_words_reach_the_vm() {
+    let bytes = page(0, b"PF\0\x41\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = GraphicsHost::default();
+    vm.step(&page, &mut host).unwrap();
+    assert_eq!(vm.variable(0).unwrap(), 37);
+    assert_eq!(vm.coverage().commands[0].stubbed, 0);
+    let mut vm = Vm::new(100).unwrap();
+    vm.step(&page, &mut Clock::default()).unwrap();
+    assert_eq!(vm.coverage().commands[0].stubbed, 1);
+}
+
+#[test]
+fn graphics_errors_keep_the_instruction_location_and_do_not_continue() {
+    let bytes = page(0, b"PF\0\x41\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = GraphicsHost {
+        fail: true,
+        ..GraphicsHost::default()
+    };
+    let error = vm.step(&page, &mut host).unwrap_err();
+    assert_eq!(error.location.offset, 32);
+    assert_eq!(error.kind, ErrorKind::HostUnavailable("synthetic graphics"));
+}
+
+#[test]
+fn a_waiting_menu_is_drawn_once_and_choice_effects_settle_before_the_next_pc() {
+    let bytes = page(0, b"$\x20\0\0\0\x82\xa0$]ZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = GraphicsHost::default();
+    loop {
+        if matches!(vm.step(&page, &mut host).unwrap(), Event::Choice { .. }) {
+            break;
+        }
+    }
+    for _ in 0..3 {
+        assert!(matches!(
+            vm.step(&page, &mut host).unwrap(),
+            Event::Choice { .. }
+        ));
+    }
+    assert_eq!(host.menus, 1);
+    vm.choose(0).unwrap();
+    assert_eq!(host.closed, 0);
+    vm.settle(&mut host).unwrap();
+    assert_eq!(host.closed, 1);
+    vm.settle(&mut host).unwrap();
+    assert!(matches!(vm.step(&page, &mut host).unwrap(), Event::Halt));
+    assert_eq!(host.closed, 1);
+}
+
+#[test]
+fn bottom_edge_newline_notifies_the_graphics_host_to_clear_the_window() {
+    let bytes = page(0, b"T\x50\x7f\x01\x75\x7fRZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = GraphicsHost::default();
+    loop {
+        if matches!(vm.step(&page, &mut host).unwrap(), Event::Halt) {
+            break;
+        }
+    }
+    assert_eq!(host.clears, 1);
 }
 
 #[test]

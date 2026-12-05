@@ -70,6 +70,28 @@ impl std::error::Error for Error {}
 /// Platform effects and environmental values are supplied by the caller.
 pub trait Host {
     fn command(&mut self, opcode: Opcode, values: &[u16], text: Option<&[u8]>);
+    /// Apply a drawing command, retaining a stub in hosts without graphics.
+    fn graphics(
+        &mut self,
+        _: Opcode,
+        _: &[u16],
+        _: Option<&[u8]>,
+    ) -> Result<GraphicResult, ErrorKind> {
+        Ok(GraphicResult::Stub)
+    }
+    /// A complete scanner buffer, including visible messages and offscreen text.
+    fn text(&mut self, _: &TextDraw) -> Result<(), ErrorKind> {
+        Ok(())
+    }
+    fn menu(&mut self, _: &[ChoiceOption]) -> Result<(), ErrorKind> {
+        Ok(())
+    }
+    fn menu_closed(&mut self) -> Result<(), ErrorKind> {
+        Ok(())
+    }
+    fn text_cleared(&mut self) -> Result<(), ErrorKind> {
+        Ok(())
+    }
     fn ticks(&self) -> u32;
     fn advance(&mut self, milliseconds: u32);
     fn random(&mut self, upper: u16) -> u16;
@@ -88,6 +110,14 @@ pub trait Host {
     fn key(&mut self, _: u16) -> Result<u16, ErrorKind> {
         Err(ErrorKind::HostUnavailable("key input"))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicResult {
+    Stub,
+    Done,
+    /// Some drawing commands also return a word in variable zero.
+    Value(u16),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -198,6 +228,7 @@ pub struct Vm {
     choice_target: Option<u32>,
     options: Vec<ChoiceOption>,
     waiting: Option<Location>,
+    menu_closed: bool,
     trace: Option<Trace>,
 }
 
@@ -227,6 +258,7 @@ impl Vm {
             choice_target: None,
             options: Vec::new(),
             waiting: None,
+            menu_closed: false,
             trace: None,
         })
     }
@@ -252,6 +284,24 @@ impl Vm {
         self.trace
     }
 
+    /// Finish a choice's host effects without executing the next instruction.
+    pub fn settle(&mut self, host: &mut impl Host) -> Result<(), Error> {
+        let location = Location {
+            page: self.page,
+            offset: self.offset.unwrap_or(0),
+        };
+        self.settle_inner(host)
+            .map_err(|kind| Error { location, kind })
+    }
+
+    fn settle_inner(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
+        if self.menu_closed {
+            host.menu_closed()?;
+            self.menu_closed = false;
+        }
+        Ok(())
+    }
+
     pub fn choose(&mut self, number: usize) -> Result<(), Error> {
         let location = self.waiting.ok_or(Error {
             location: Location {
@@ -272,6 +322,7 @@ impl Vm {
         }
         self.options.clear();
         self.waiting = None;
+        self.menu_closed = true;
         self.steps_without_message = 0;
         Ok(())
     }
@@ -299,6 +350,7 @@ impl Vm {
         if page.header.page_id != self.page {
             return Err(ErrorKind::WrongPage(page.header.page_id));
         }
+        self.settle_inner(host)?;
         if let Some(location) = self.waiting {
             return Ok(Event::Choice { location });
         }
@@ -313,15 +365,6 @@ impl Vm {
             let y = self.text.y;
             let (origin, bytes) = self.text.take()?;
             self.text.advance(&bytes);
-            if visible {
-                self.steps_without_message = 0;
-                self.coverage.messages += 1;
-                return Ok(Event::Message {
-                    location: origin,
-                    bytes,
-                    compact: self.text.compact,
-                });
-            }
             let draw = TextDraw {
                 location: origin,
                 bytes,
@@ -330,6 +373,16 @@ impl Vm {
                 window: self.text.window,
                 compact: self.text.compact,
             };
+            host.text(&draw)?;
+            if visible {
+                self.steps_without_message = 0;
+                self.coverage.messages += 1;
+                return Ok(Event::Message {
+                    location: origin,
+                    bytes: draw.bytes,
+                    compact: self.text.compact,
+                });
+            }
             self.coverage.draws += 1;
             host.draw(&draw);
             return Ok(Event::Draw(draw));
@@ -546,6 +599,7 @@ impl Vm {
             }
             b"]" => {
                 if !self.options.is_empty() {
+                    host.menu(&self.options)?;
                     self.waiting = Some(self.trace.ok_or(ErrorKind::InvalidInstruction)?.location);
                     self.coverage.choices += 1;
                 }
@@ -794,6 +848,7 @@ impl Vm {
                     1 => {
                         self.text.clear();
                         host.command(opcode, &[operation, value], None);
+                        return self.graphic(host, opcode, &[operation, value], None);
                     }
                     3 if value == 10000 || value == 10001 => {
                         host.command(opcode, &[operation, value], None)
@@ -807,11 +862,15 @@ impl Vm {
                 }
                 return Ok(true);
             }
-            b"R" => self.text.newline(),
+            b"R" => {
+                if self.text.newline() {
+                    host.text_cleared()?;
+                }
+            }
             b"A" => {
                 self.text.clear();
                 host.command(opcode, &[], None);
-                return Ok(true);
+                return self.graphic(host, opcode, &[], None);
             }
             b"MT" | b"MV" | b"WW" | b"WV" | b"CC" | b"CF" | b"CS" | b"J\0" | b"G\0" | b"PC"
             | b"CB" | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES"
@@ -848,11 +907,28 @@ impl Vm {
                     _ => {}
                 }
                 host.command(opcode, &values[..count], text);
-                return Ok(true);
+                return self.graphic(host, opcode, &values[..count], text);
             }
             _ => return Err(ErrorKind::Unimplemented(opcode)),
         }
         Ok(false)
+    }
+
+    fn graphic(
+        &mut self,
+        host: &mut impl Host,
+        opcode: Opcode,
+        values: &[u16],
+        text: Option<&[u8]>,
+    ) -> Result<bool, ErrorKind> {
+        match host.graphics(opcode, values, text)? {
+            GraphicResult::Stub => Ok(true),
+            GraphicResult::Done => Ok(false),
+            GraphicResult::Value(value) => {
+                self.memory.write(0, value)?;
+                Ok(false)
+            }
+        }
     }
 }
 

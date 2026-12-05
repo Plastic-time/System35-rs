@@ -111,7 +111,7 @@ impl Text {
         self.y = self.region.top.wrapping_add(self.line_spacing);
     }
 
-    pub fn newline(&mut self) {
+    pub fn newline(&mut self) -> bool {
         self.x = self.region.left;
         self.y = self
             .y
@@ -119,7 +119,9 @@ impl Text {
             .wrapping_add(self.line_spacing);
         if u32::from(self.y) + u32::from(self.line_spacing) > u32::from(self.region.bottom) {
             self.clear();
+            return true;
         }
+        false
     }
 
     pub fn visible(&self) -> bool {
