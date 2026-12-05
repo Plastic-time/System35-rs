@@ -132,6 +132,25 @@ fn completed_graphics_are_not_stubs_and_returned_words_reach_the_vm() {
 }
 
 #[test]
+fn fades_and_animated_copies_write_v0_even_without_a_graphics_host() {
+    let commands: [&[u8]; 5] = [
+        b"PF\0\x41\x7f",
+        b"PF\x01\x41\x7f",
+        b"PW\0\x41\x7f",
+        b"PW\x01\x41\x7f",
+        b"CE\x40\x7f\x40\x7f\x41\x7f\x41\x7f\x42\x7f\x42\x7f\x41\x7f\x40\x7f\x40\x7f",
+    ];
+    for command in commands {
+        let mut body = b"!\x80\x45\x7f".to_vec();
+        body.extend(command);
+        body.extend(b"ZZ\0\x40\x7f");
+        let mut vm = Vm::new(20).unwrap();
+        execute(&mut vm, &[page(0, &body)], &mut Clock::default()).unwrap();
+        assert_eq!(vm.variable(0).unwrap(), 0, "{command:?}");
+    }
+}
+
+#[test]
 fn graphics_errors_keep_the_instruction_location_and_do_not_continue() {
     let bytes = page(0, b"PF\0\x41\x7fZZ\0");
     let page = ExecutablePage::decode(&bytes).unwrap();

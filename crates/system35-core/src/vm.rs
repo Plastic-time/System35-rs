@@ -921,14 +921,18 @@ impl Vm {
         values: &[u16],
         text: Option<&[u8]>,
     ) -> Result<bool, ErrorKind> {
-        match host.graphics(opcode, values, text)? {
-            GraphicResult::Stub => Ok(true),
-            GraphicResult::Done => Ok(false),
-            GraphicResult::Value(value) => {
-                self.memory.write(0, value)?;
-                Ok(false)
-            }
+        let result = host.graphics(opcode, values, text)?;
+        // PF/PW 0..3 (0x41CFCB) and CE (0x41C018) store the helper's word in
+        // v0 whether or not anything is drawn; the uninterrupted result is 0.
+        let returned = match result {
+            GraphicResult::Value(value) => Some(value),
+            _ if matches!(opcode.bytes(), [b'P', b'F' | b'W', 0..=3] | b"CE") => Some(0),
+            _ => None,
+        };
+        if let Some(value) = returned {
+            self.memory.write(0, value)?;
         }
+        Ok(result == GraphicResult::Stub)
     }
 }
 

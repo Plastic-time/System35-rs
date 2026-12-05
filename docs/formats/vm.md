@@ -168,9 +168,9 @@ implemented scenario control flow.
 | `A`, `Y1` | `0x42162B`, `0x42175A`, `0x41E0CC`. | Acknowledge immediately and reset the text cursor. No pixels are cleared. |
 | `MT`, `MV` | `0x41DC41`, `0x41DCF7`. | Consume title/volume arguments; no window or audio effect. |
 | `WW`, `WV`, `B1..4` | `0x4246B0`, `0x41B8C0`. | Retain message geometry and viewport; omit surface allocation, borders and choice-window pixels. |
-| `CB`, `CC`, `CD`, `CE`, `CF`, `CL`, `CM`, `CP`, `CS` | C dispatcher `0x41BD8E`; individual handlers in the SCO opcode table. | Evaluate arguments; omit graphics effects. |
+| `CB`, `CC`, `CD`, `CE`, `CF`, `CL`, `CM`, `CP`, `CS` | C dispatcher `0x41BD8E`; individual handlers in the SCO opcode table. CE stores its helper result in v0 at `0x41C018`. | Evaluate arguments; omit graphics effects. CE writes v0=0, the completed result. |
 | `EC`, `EE`, `EG`, `ES` | `0x41C260`. | Evaluate dynamic argument shapes; omit graphics effects. |
-| `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. |
+| `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. PF0..3 and PW0..3 write v0=0, the uninterrupted fade result. |
 | `SP`, `SS` | `0x414C42`, `0x414F4B`. | Evaluate audio arguments; omit playback. |
 | `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZG`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`; ZG binds an input reference through `0x4233B0` without writing a value. | Keep text font/spacing where used; omit colors, diagnostics, rasterization and input bindings. Fast text conversion still applies. |
 | `QD` | `0x423080`, variable writer `0x41A5C3`, strings `0x41DE18`, arrays `0x423DED`. | Snapshot the VM's variable, descriptor, array and string banks in a run-local slot before writing v0=1. No disk access. Full checkpoint loading remains incomplete. |
