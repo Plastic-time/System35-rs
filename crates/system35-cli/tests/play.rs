@@ -98,6 +98,11 @@ impl Drop for Cleanup {
 
 #[cfg(windows)]
 fn game() -> Cleanup {
+    game_with_body(b"CF\x40\x7f\x40\x7f\x44\x7f\x44\x7f\x40\x7fZZ\0")
+}
+
+#[cfg(windows)]
+fn game_with_body(body: &[u8]) -> Cleanup {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -107,7 +112,6 @@ fn game() -> Cleanup {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&directory).unwrap();
-    let body = b"CF\x40\x7f\x40\x7f\x44\x7f\x44\x7f\x40\x7fZZ\0";
     let mut scenario = b"S350".to_vec();
     scenario.extend(32u32.to_le_bytes());
     scenario.extend((32 + body.len() as u32).to_le_bytes());
@@ -130,6 +134,10 @@ fn game() -> Cleanup {
 #[cfg(windows)]
 #[test]
 fn play_requires_a_matching_runtime_before_opening_the_window() {
+    if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
+        eprintln!("SKIP runtime startup regression: isolated testing build is required");
+        return;
+    }
     let cleanup = game();
     let directory = &cleanup.0;
     for invalid in [false, true] {
@@ -151,4 +159,60 @@ fn play_requires_a_matching_runtime_before_opening_the_window() {
     assert!(!output.status.success());
     assert!(error.contains("expected Japanese System 3.5"), "{error}");
     assert!(error.contains("ac99fbcd"), "{error}");
+}
+
+#[cfg(windows)]
+fn window_runtime() -> Option<std::path::PathBuf> {
+    if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
+        eprintln!("SKIP play window: isolated testing build is required");
+        return None;
+    }
+    let Some(runtime) = std::env::var_os("SYSTEM35_RUNTIME") else {
+        eprintln!("SKIP play window: SYSTEM35_RUNTIME is not set");
+        return None;
+    };
+    Some(runtime.into())
+}
+
+#[cfg(windows)]
+#[test]
+fn play_autodiscovery_skips_a_wrong_nearby_runtime_for_a_matching_parent() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let cleanup = game();
+    let data = cleanup.0.join("data");
+    std::fs::create_dir(&data).unwrap();
+    for name in ["testSA.ALD", "testGA.ALD"] {
+        std::fs::rename(cleanup.0.join(name), data.join(name)).unwrap();
+    }
+    std::fs::write(data.join("SYSTEM35.EXE"), b"another build").unwrap();
+    std::fs::copy(runtime, cleanup.0.join("SYSTEM35.EXE")).unwrap();
+    let output = play(&data, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn play_reports_unknown_ce_and_continues_to_halt() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let mut body = b"CE".to_vec();
+    for value in [0, 0, 0, 0, 0, 0, 5, 0, 0] {
+        body.extend([0x40 + value, 0x7f]);
+    }
+    body.extend(b"ZZ\0");
+    let cleanup = game_with_body(&body);
+    let output = play(&cleanup.0, &["--runtime", runtime.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("notice: CE effect 5"));
 }

@@ -62,6 +62,9 @@ pub struct CursorMotion {
     previous_tick: u32,
 }
 impl CursorMotion {
+    pub fn menu(start: (i32, i32), target: (i32, i32), now: u32) -> Self {
+        Self::new(start, target, 16, now)
+    }
     pub fn new(start: (i32, i32), target: (i32, i32), steps: u16, now: u32) -> Self {
         Self {
             start,
@@ -347,6 +350,18 @@ mod tests {
             CursorMotion::new((0, 0), (9, 8), 0, 0).poll(0),
             Some((9, 8))
         );
+    }
+
+    #[test]
+    fn default_menu_cursor_uses_sixteen_tick_changes_and_seventeen_positions() {
+        let mut motion = CursorMotion::menu((0, 0), (160, 80), 50);
+        for index in 0..=16 {
+            assert_eq!(
+                motion.poll(50 + index),
+                Some((index as i32 * 10, index as i32 * 5))
+            );
+        }
+        assert!(motion.finished());
     }
     use crate::Scene;
     use system35_core::sco::{ExecutablePage, InstructionKind, Opcode};

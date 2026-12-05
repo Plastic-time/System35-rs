@@ -358,7 +358,7 @@ impl Host for PlayHost {
             let start = self.window.cursor_position().map_err(platform);
             let start = self.effect(start)?;
             let mut motion =
-                system35_host::timing::CursorMotion::new(start, target, 16, self.clock.ticks());
+                system35_host::timing::CursorMotion::menu(start, target, self.clock.ticks());
             while !motion.finished() {
                 if let Some(point) = motion.poll(self.clock.ticks()) {
                     let result = self.window.set_cursor_position(point).map_err(platform);
