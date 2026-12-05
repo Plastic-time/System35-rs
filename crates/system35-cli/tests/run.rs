@@ -213,7 +213,8 @@ fn pointer_input_is_supplied_by_the_caller_and_reused_on_a_second_visit() {
 
 #[test]
 fn timer_measurements_can_be_host_answers_independent_of_instruction_cost() {
-    let fixture = Fixture::new(&[b"ZT\x01\x40\x7fZT\x05\x8a\x7fH\0\x8a\x7fZZ\0"]);
+    // ZT1 starts the timer 50 ms in the past, so the clock answer is nonzero.
+    let fixture = Fixture::new(&[b"ZT\x01\x72\x7fZT\x05\x8a\x7fH\0\x8a\x7fZZ\0"]);
     let input = fixture.0.join("timer.txt");
     fs::write(&input, "0:0x25 timer=1\n").unwrap();
     let output = run(&fixture.0, &["--input", input.to_str().unwrap()]);
@@ -221,7 +222,7 @@ fn timer_measurements_can_be_host_answers_independent_of_instruction_cost() {
     assert_eq!(output.stdout, "１\n".as_bytes());
     let output = run(&fixture.0, &[]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, "０\n".as_bytes());
+    assert_eq!(output.stdout, "５\n".as_bytes());
 }
 
 #[test]
