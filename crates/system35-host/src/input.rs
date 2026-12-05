@@ -371,6 +371,24 @@ mod tests {
         assert_eq!(next.state.repeat_at, state.repeat_at);
     }
     #[test]
+    fn an_outside_row_becomes_unsigned_before_the_first_arrow() {
+        let mut menu = MenuInput::new(Rect::new(10, 10, 100, 61), 20, 3, [0, 0, 0]).unwrap();
+        assert_eq!(menu.poll(0, [0, 0, 0], 0).highlight, None);
+        assert_eq!(menu.poll(1, [0, 0, 0], 1).highlight, Some(2));
+    }
+    #[test]
+    fn focus_loss_keeps_the_held_arrow_signature_until_the_repeat_deadline() {
+        let mut menu = menu();
+        assert_eq!(menu.poll(0, [30, 25, 0], 2).highlight, Some(1));
+        assert_eq!(
+            menu.poll_active(1, [30, 25, 0], 2, false).highlight,
+            Some(0)
+        );
+        assert_eq!(menu.poll(2, [30, 25, 0], 2).highlight, Some(0));
+        assert_eq!(menu.poll(1499, [30, 25, 0], 2).highlight, Some(0));
+        assert_eq!(menu.poll(1500, [30, 25, 0], 2).highlight, Some(1));
+    }
+    #[test]
     fn both_mouse_buttons_outside_the_menu_do_not_cancel() {
         let mut menu = MenuInput::new(Rect::new(10, 10, 100, 61), 20, 3, [0, 0, 0]).unwrap();
         assert_eq!(menu.poll(0, [0, 0, 48], 0).answer, None);
