@@ -48,15 +48,15 @@ fn main() -> ExitCode {
         [group, command, inputs @ ..]
             if group == "ald" && command == "list" && !inputs.is_empty() =>
         {
-            list(inputs)
+            list(inputs).map(|()| 0)
         }
         [group, command, inputs @ ..] if group == "ald" && command == "extract" => {
-            extract_args(inputs)
+            extract_args(inputs).map(|()| 0)
         }
         [group, command, inputs @ ..]
             if group == "sco" && (command == "disasm" || command == "text") =>
         {
-            scenario::run(inputs, command == "text")
+            scenario::run(inputs, command == "text").map(|()| 0)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(error)
             if error
                 .downcast_ref::<io::Error>()

@@ -17,13 +17,16 @@ message buffers. A line may include literal text, formatted numbers and
 stored strings. Offscreen draws stay out of stdout.
 
 At a menu, numbered labels appear and `choice>` prompts on stderr. Enter
-a one-based number on stdin. An invalid number fails at the menu location.
-EOF stops successfully at the pending menu. `--choices 1,2,1` supplies
+a one-based number or `cancel` on stdin. Invalid entries re-prompt.
+EOF exits with code 4 at the pending menu. `--choices 1,2,1` supplies
 answers without stdin; when they run out, execution stops at the next menu.
+Answer exhaustion exits with code 3. Halt and a requested line limit exit
+with code 0. Execution errors use code 1. `--choices cancel` supplies the
+native cancel result: clear the menu and continue after `]`.
 
 | Option | Meaning |
 |---|---|
-| `--choices N,...` | Positive, comma-separated option numbers. |
+| `--choices N,...` | Comma-separated positive option numbers or `cancel`. |
 | `--max-lines N` | Stop after N messages; option labels do not count. Zero executes nothing. |
 | `--trace` | Write instruction locations, raw message/option bytes and offscreen draws to stderr. |
 | `--seed N` | Unsigned 32-bit native RNG starting state. Default 1; zero is preserved. |

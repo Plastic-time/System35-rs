@@ -39,13 +39,20 @@ turn in both Japanese scenario sets. Full execution remains **incomplete**.
   (`0x422006`). The text-host design exposes a choice event to the CLI,
   which reads a one-based number or `--choices`. Empty labels are valid;
   an empty menu continues. The native table fits 15 targets. Selection
-  clears the list and jumps in the current page. EOF or answer exhaustion
-  stops successfully at the pending choice. Invalid numbers fail there.
+  clears the list and jumps in the current page. Interactive invalid entries
+  re-prompt. EOF exits with code 4; scripted answer exhaustion exits with
+  code 3. Halt and the requested line limit exit with code 0.
 - **Derived hang guard:** `--step-limit N` defaults to 1,000,000 steps since
   the last visible message or choice. Offscreen draws do not reset it.
   Waiting again on the same choice executes no instruction. Reaching the
   limit returns a typed error.
   It is an interpreter guard, not a native timeout.
+
+**Observed cancel:** `0x4223F6` converts an unaccompanied cancel/right-button
+state into result 0. `0x422006` skips the target jump for zero, clears the
+targets and falls through. The terminal offers the explicit word `cancel`
+on stdin and in `--choices`. Numeric 0 is invalid interactive input and
+re-prompts. `Vm::choose(0)` is the corresponding host cancel operation.
 
 Allocations use fallible reservation. Fixed capacities are bounded by the
 native banks: 8192 variables, 256 array slots, at most 65537 words per

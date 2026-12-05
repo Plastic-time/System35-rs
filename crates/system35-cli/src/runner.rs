@@ -134,7 +134,7 @@ fn parse_input(source: &str) -> Result<InputMap> {
     Ok(entries)
 }
 
-pub fn run(args: &[OsString]) -> Result<()> {
+pub fn run(args: &[OsString]) -> Result<u8> {
     let Some((directory, args)) = args.split_first() else {
         return Err(crate::USAGE.into());
     };
@@ -200,11 +200,14 @@ pub fn run(args: &[OsString]) -> Result<()> {
                 let answers = value
                     .split(',')
                     .map(|number| {
+                        if number == "cancel" {
+                            return Ok(0);
+                        }
                         number
                             .parse::<usize>()
                             .ok()
                             .filter(|&number| number != 0)
-                            .ok_or("--choices requires positive comma-separated numbers")
+                            .ok_or("--choices requires positive numbers or cancel")
                     })
                     .collect::<std::result::Result<VecDeque<_>, _>>()?;
                 if choices.replace(answers).is_some() {
@@ -260,9 +263,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     );
     let flushed = out.flush();
     report(&vm, &host);
-    result?;
+    let code = result?;
     flushed?;
-    Ok(())
+    Ok(code)
 }
 
 struct RunOptions {
@@ -278,7 +281,7 @@ fn execute(
     host: &mut TextHost,
     out: &mut impl Write,
     options: RunOptions,
-) -> Result<()> {
+) -> Result<u8> {
     let RunOptions {
         encoding,
         max_lines,
@@ -319,7 +322,7 @@ fn execute(
             }
             match event? {
                 Event::Continue => {}
-                Event::Halt => return Ok(()),
+                Event::Halt => return Ok(0),
                 Event::Message {
                     location,
                     bytes,
@@ -383,26 +386,38 @@ fn execute(
                     let answer = if let Some(choices) = &mut choices {
                         let Some(answer) = choices.pop_front() else {
                             eprintln!("stopped: choices exhausted");
-                            return Ok(());
+                            return Ok(3);
                         };
                         answer
                     } else {
-                        let mut line = String::new();
-                        eprint!("choice> ");
-                        if io::stdin().lock().read_line(&mut line)? == 0 {
-                            eprintln!("stopped: end of choice input");
-                            return Ok(());
+                        loop {
+                            let mut line = String::new();
+                            eprint!("choice> ");
+                            if io::stdin().lock().read_line(&mut line)? == 0 {
+                                eprintln!("stopped: end of choice input");
+                                return Ok(4);
+                            }
+                            let answer = line.trim();
+                            if answer == "cancel" {
+                                break 0;
+                            }
+                            if let Ok(number) = answer.parse::<usize>()
+                                && (1..=vm.options().len()).contains(&number)
+                            {
+                                break number;
+                            }
+                            eprintln!(
+                                "invalid choice input: enter 1..={} or cancel",
+                                vm.options().len()
+                            );
                         }
-                        line.trim()
-                            .parse()
-                            .map_err(|_| "choice must be a positive integer")?
                     };
                     vm.choose(answer)?;
                 }
             }
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 fn report(vm: &Vm, host: &TextHost) {

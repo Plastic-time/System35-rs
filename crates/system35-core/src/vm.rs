@@ -260,14 +260,16 @@ impl Vm {
             },
             kind: ErrorKind::Choice(number),
         })?;
-        let option = number
-            .checked_sub(1)
-            .and_then(|index| self.options.get(index))
-            .ok_or(Error {
-                location,
-                kind: ErrorKind::Choice(number),
-            })?;
-        self.offset = Some(option.target);
+        if number != 0 {
+            let option = number
+                .checked_sub(1)
+                .and_then(|index| self.options.get(index))
+                .ok_or(Error {
+                    location,
+                    kind: ErrorKind::Choice(number),
+                })?;
+            self.offset = Some(option.target);
+        }
         self.options.clear();
         self.waiting = None;
         self.steps_without_message = 0;

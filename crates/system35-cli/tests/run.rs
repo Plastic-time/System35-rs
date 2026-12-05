@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sha2::{Digest, Sha256};
@@ -135,7 +136,7 @@ fn scripted_choices_print_labels_and_take_only_the_selected_target() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid choice number 3"));
     let output = run(&fixture.0, &[]);
-    assert!(output.status.success());
+    assert_eq!(output.status.code(), Some(4));
     assert_eq!(output.stdout, "[1] あ\n[2] い\n".as_bytes());
     assert!(String::from_utf8_lossy(&output.stderr).contains("end of choice input"));
 }
@@ -221,6 +222,46 @@ fn timer_measurements_can_be_host_answers_independent_of_instruction_cost() {
     let output = run(&fixture.0, &[]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, "０\n".as_bytes());
+}
+
+#[test]
+fn interactive_choices_retry_bad_input_and_support_explicit_cancel() {
+    let fixture =
+        Fixture::new(&[b"$\x31\0\0\0\x82\xa0$$\x36\0\0\0\x82\xa2$]\x82\xa4ZZ\0\x82\xa6ZZ\0"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_system35"))
+        .arg("run")
+        .arg(&fixture.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"9\n0\nabc\n2\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "[1] あ\n[2] い\nえ\n".as_bytes());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .matches("invalid choice input")
+            .count(),
+        3
+    );
+    let output = run(&fixture.0, &["--choices", "cancel"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "[1] あ\n[2] い\nう\n".as_bytes());
+}
+
+#[test]
+fn choice_eof_and_answer_exhaustion_have_distinct_exit_codes() {
+    let fixture = Fixture::new(&[b"$\x20\0\0\0$]"]);
+    assert_eq!(run(&fixture.0, &[]).status.code(), Some(4));
+    assert_eq!(run(&fixture.0, &["--choices", "1"]).status.code(), Some(3));
+    assert_eq!(run(&Fixture::new(&[b"ZZ\0"]).0, &[]).status.code(), Some(0));
 }
 
 #[test]

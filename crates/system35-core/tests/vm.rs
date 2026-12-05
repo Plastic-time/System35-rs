@@ -336,10 +336,6 @@ fn choice_text_and_open_state_survive_page_changes() {
     ));
     assert_eq!(vm.coverage().instructions, count);
     assert!(matches!(
-        vm.choose(0).unwrap_err().kind,
-        ErrorKind::Choice(0)
-    ));
-    assert!(matches!(
         vm.choose(2).unwrap_err().kind,
         ErrorKind::Choice(2)
     ));
@@ -361,6 +357,23 @@ fn an_empty_choice_label_is_valid_and_an_empty_menu_does_not_wait() {
     assert_eq!(vm.coverage().messages, 0);
     vm.choose(1).unwrap();
     assert_eq!(vm.step(&decoded, &mut host).unwrap(), Event::Halt);
+}
+
+#[test]
+fn cancelling_a_choice_falls_through_and_clears_the_targets() {
+    let bytes = page(0, b"$\x2c\0\0\0$]\x82\xa0ZZ\0\x82\xa2ZZ\0");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(20).unwrap();
+    let mut host = Clock::default();
+    while !matches!(vm.step(&decoded, &mut host).unwrap(), Event::Choice { .. }) {}
+    let after = vm.offset();
+    vm.choose(0).unwrap();
+    assert_eq!(vm.offset(), after);
+    assert!(vm.options().is_empty());
+    assert_eq!(
+        execute(&mut vm, &[bytes], &mut host).unwrap(),
+        [b"\x82\xa0"]
+    );
 }
 
 #[test]
