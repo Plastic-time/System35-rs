@@ -73,6 +73,10 @@ pub trait Host {
     fn ticks(&self) -> u32;
     fn advance(&mut self, milliseconds: u32);
     fn random(&mut self, upper: u16) -> u16;
+    /// Override an environmental measurement at a timer-read instruction.
+    fn timer(&mut self, _: Location, elapsed: u16) -> u16 {
+        elapsed
+    }
     fn draw(&mut self, _: &TextDraw) {}
     fn desktop(&mut self) -> Result<[u16; 3], ErrorKind> {
         Err(ErrorKind::HostUnavailable("desktop metrics"))
@@ -777,7 +781,9 @@ impl Vm {
                     4 => elapsed.wrapping_mul(3) / 50,
                     _ => elapsed / 10,
                 };
-                self.memory.write(reference(operands, 0)?, value as u16)?;
+                let location = self.trace.ok_or(ErrorKind::InvalidInstruction)?.location;
+                self.memory
+                    .write(reference(operands, 0)?, host.timer(location, value as u16))?;
                 return Ok(true);
             }
             b"Y" => {

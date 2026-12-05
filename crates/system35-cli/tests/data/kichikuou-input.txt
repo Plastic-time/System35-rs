@@ -1,5 +1,8 @@
 # Zero-based ALD link and hexadecimal SCO offset, followed by x,y,buttons.
 # Each entry is reused whenever execution returns to that address.
+# Native graphics and CPU benchmark samples on modern hardware, in 10-ms units.
+6:0xa5 timer=1
+6:0x149 timer=1
 11:0x2dc 347,331,0
 11:0x2f5 347,331,16
 11:0x3b9 347,331,0

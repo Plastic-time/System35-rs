@@ -11,13 +11,19 @@ use system35_core::vm::{DEFAULT_STEP_LIMIT, Event, Host, Location, TraceKind, Vm
 
 use crate::Result;
 
+#[derive(Default)]
+struct InputMap {
+    pointers: Vec<(Location, [u16; 3])>,
+    timers: Vec<(Location, u16)>,
+}
+
 struct TextHost {
     ticks: u32,
     random: u32,
     seed: u32,
     baseline: u32,
     display: [u16; 3],
-    pointers: Vec<(Location, [u16; 3])>,
+    input: InputMap,
 }
 
 impl TextHost {
@@ -28,12 +34,19 @@ impl TextHost {
             seed,
             baseline,
             display: [640, 480, 32],
-            pointers: Vec::new(),
+            input: InputMap::default(),
         }
     }
 }
 
 impl Host for TextHost {
+    fn timer(&mut self, location: Location, elapsed: u16) -> u16 {
+        self.input
+            .timers
+            .iter()
+            .find(|(at, _)| *at == location)
+            .map_or(elapsed, |(_, value)| *value)
+    }
     fn key(&mut self, mode: u16) -> std::result::Result<u16, system35_core::vm::ErrorKind> {
         Ok(if mode <= 1 { 16 } else { 0 })
     }
@@ -63,7 +76,8 @@ impl Host for TextHost {
         &mut self,
         location: Location,
     ) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
-        self.pointers
+        self.input
+            .pointers
             .iter()
             .find(|(at, _)| *at == location)
             .map(|(_, value)| *value)
@@ -73,8 +87,8 @@ impl Host for TextHost {
     }
 }
 
-fn pointer_input(source: &str) -> Result<Vec<(Location, [u16; 3])>> {
-    let mut entries = Vec::new();
+fn parse_input(source: &str) -> Result<InputMap> {
+    let mut entries = InputMap::default();
     for (number, line) in source.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -96,18 +110,26 @@ fn pointer_input(source: &str) -> Result<Vec<(Location, [u16; 3])>> {
             offset: u32::from_str_radix(offset.strip_prefix("0x").unwrap_or(offset), 16)
                 .map_err(|_| invalid())?,
         };
-        let values = fields
-            .next()
-            .ok_or_else(invalid)?
+        let value = fields.next().ok_or_else(invalid)?;
+        if fields.next().is_some()
+            || entries.pointers.iter().any(|(at, _)| *at == location)
+            || entries.timers.iter().any(|(at, _)| *at == location)
+        {
+            return Err(invalid().into());
+        }
+        if let Some(value) = value.strip_prefix("timer=") {
+            entries
+                .timers
+                .push((location, value.parse().map_err(|_| invalid())?));
+            continue;
+        }
+        let values = value
             .split(',')
             .map(str::parse::<u16>)
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|_| invalid())?;
         let values: [u16; 3] = values.try_into().map_err(|_| invalid())?;
-        if fields.next().is_some() || entries.iter().any(|(at, _)| *at == location) {
-            return Err(invalid().into());
-        }
-        entries.push((location, values));
+        entries.pointers.push((location, values));
     }
     Ok(entries)
 }
@@ -123,7 +145,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut seed = 1;
     let mut baseline = 0;
     let mut display = [640, 480, 32];
-    let mut pointers = Vec::new();
+    let mut input = InputMap::default();
     let mut choices = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
@@ -133,7 +155,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         }
         if option == "--input" {
             let path = args.next().ok_or("--input requires a file")?;
-            pointers = pointer_input(&fs::read_to_string(path)?)?;
+            input = parse_input(&fs::read_to_string(path)?)?;
             continue;
         }
         let value = args
@@ -222,7 +244,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
     host.display = display;
-    host.pointers = pointers;
+    host.input = input;
     let mut out = BufWriter::new(io::stdout().lock());
     let result = execute(
         &mut archives,

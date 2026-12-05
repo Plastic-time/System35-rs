@@ -196,6 +196,21 @@ therefore executes both QP at `0xA00` and `0xA09`, matching the same native
 filename table at `0x479258`. Later queries see those changes. Before any
 QD, the run still starts with no save data.
 
+**Derived benchmark host answers:** an input line `page:0xoffset timer=N`
+overrides the measured result at that ZT read through `Host::timer`.
+Unmapped reads retain the native formulas above. The game's default input
+fixture supplies 1 at link 6 `0xA5` and `0x149`, matching the native
+graphics and CPU measurements on the recorded modern hardware. These
+values become v671/v672 independently of the virtual instruction cost.
+The loops, drawing calls and RNG calls still execute. These are environment
+answers, not claims about emulated device speed.
+
+The values feed link 11 `0x1010` (depth warning), link 34 `0x70C`
+(`v672 < 200 && v671 < 200`), `0x809` (`v672 < 230 && v671 < 200`),
+and `0x826` (`v672 < 135 && v671 < 180`). Link 1 `0xBC3` / `0xBD5`
+compare `v671 / v670` with 2 / 3. With v670=45 and v671=1,
+neither assignment changes the initialized v225=2.
+
 **Inferred environment:** the virtual clock, seed and absence of key presses
 define a reproducible terminal run. They are not measurements of native
 elapsed time or an assertion that every environment takes identical paths.
