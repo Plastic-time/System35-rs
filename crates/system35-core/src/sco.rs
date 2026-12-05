@@ -304,19 +304,8 @@ impl<'a> ExecutablePage<'a> {
         let mut unread = &self.bytes[start..start];
         let first = self.bytes[start];
         let kind = if first == b' ' || first >= 0x80 {
-            while c.pos < self.bytes.len()
-                && (self.bytes[c.pos] == b' ' || self.bytes[c.pos] >= 0x80)
-            {
-                if is_lead(c.byte()?) {
-                    c.take(1, "message")
-                        .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
-                }
-            }
-            if c.pos == self.bytes.len() {
-                return Err(c.error(start, ErrorKind::UnterminatedMessage));
-            }
             InstructionKind::Message {
-                bytes: &self.bytes[start..c.pos],
+                bytes: read_message(&mut c, |_| false)?,
                 choice: choice_open,
             }
         } else {
@@ -413,6 +402,26 @@ impl<'a> Cursor<'a> {
         }
         Err(self.error(start, ErrorKind::UnterminatedString))
     }
+}
+
+fn read_message<'a>(
+    c: &mut Cursor<'a>,
+    mut stop: impl FnMut(usize) -> bool,
+) -> Result<&'a [u8], Error> {
+    let start = c.pos;
+    while c.pos < c.bytes.len() && (c.bytes[c.pos] == b' ' || c.bytes[c.pos] >= 0x80) {
+        if is_lead(c.byte()?) {
+            c.take(1, "message")
+                .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
+        }
+        if stop(c.pos) {
+            break;
+        }
+    }
+    if c.pos == c.bytes.len() {
+        return Err(c.error(start, ErrorKind::UnterminatedMessage));
+    }
+    Ok(&c.bytes[start..c.pos])
 }
 
 impl<'a> Page<'a> {
@@ -735,19 +744,9 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Instruction
             c.take(end - start, "data block")?;
             DATA
         } else if c.bytes[start] == b' ' || c.bytes[start] >= 0x80 {
-            while c.pos < c.bytes.len() && (c.bytes[c.pos] == b' ' || c.bytes[c.pos] >= 0x80) {
-                let byte = c.byte()?;
-                if is_lead(byte) {
-                    c.take(1, "message")
-                        .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
-                }
-                if marks.get(c.pos).is_some_and(|mark| mark != Mark::Code) {
-                    break;
-                }
-            }
-            if c.pos == c.bytes.len() {
-                return Err(c.error(start, ErrorKind::UnterminatedMessage));
-            }
+            read_message(c, |offset| {
+                marks.get(offset).is_some_and(|mark| mark != Mark::Code)
+            })?;
             MESSAGE
         } else {
             let mut unread = &c.bytes[start..start];

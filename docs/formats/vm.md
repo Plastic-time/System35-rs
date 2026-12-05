@@ -61,6 +61,11 @@ to 255 bytes plus the native terminator buffer. No page-wide owned
 instruction cache is built. Each page load is bounded by its actual ALD
 entry size; malformed offsets and ranges return errors.
 
+Static and executable pages share the literal-message scanner, including
+two-byte character handling and unterminated-message errors. Static
+decoding can stop at marked data regions and split at code labels;
+execution scans the reached run without those static splits.
+
 ## Entry and control flow
 
 **Observed:** WinMain passes 1 to the current-page setter at

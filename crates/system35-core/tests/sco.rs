@@ -1,7 +1,30 @@
 use system35_core::sco::{
-    ErrorKind, Expression, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page,
-    Token, expand_message,
+    ErrorKind, ExecutablePage, Expression, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH,
+    Operand, Page, Token, expand_message,
 };
+
+#[test]
+fn static_and_runtime_message_scans_keep_the_same_boundaries_and_errors() {
+    for body in [
+        b" \xa6\x82\xa0R".as_slice(),
+        b"\x82:R",
+        b"\x82",
+        b"\xa6",
+        b" ",
+    ] {
+        let bytes = fixture(body);
+        let dynamic = ExecutablePage::decode(&bytes)
+            .unwrap()
+            .instruction(32, false, |_| None);
+        match Page::decode(&bytes) {
+            Ok(page) => {
+                let static_model = page.instructions.get(0).unwrap().unwrap();
+                assert_eq!(dynamic.unwrap(), static_model);
+            }
+            Err(error) => assert_eq!(dynamic.unwrap_err(), error),
+        }
+    }
+}
 
 #[test]
 fn a_cloned_page_keeps_its_edits_independently_of_the_original() {
