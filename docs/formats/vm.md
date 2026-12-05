@@ -2,8 +2,8 @@
 
 Native addresses below refer only to the Japanese System3.5 1.00 runtime,
 SHA-256 `ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811`.
-The interpreter currently implements the startup subset. A complete text
-playthrough and native runtime comparison remain **incomplete**.
+The text interpreter reaches the first scenario menu and one subsequent
+turn in both Japanese scenario sets. Full execution remains **incomplete**.
 
 ## Design
 
@@ -25,23 +25,26 @@ playthrough and native runtime comparison remain **incomplete**.
   and rejects overruns; native unchecked memory access is not emulated.
 - **Derived host boundary:** `system35-core::vm::Host` receives evaluated
   platform command arguments and supplies ticks, clock advancement and
-  random results. The core uses only the standard library. The CLI locates
-  scenario ALD volumes, loads the requested link, decodes it with `Page`,
-  and steps the VM. Instruction lookup and CALI parsing remain in `sco`.
-- **Derived event boundary:** the core returns byte-oriented literal message
-  events with their page and offset. The CLI expands compact kana and
+  random results, desktop metrics and input states. The core uses only the
+  standard library. The CLI loads scenario ALD links with `ExecutablePage`.
+  Instruction and CALI parsing reuse the static decoder's readers in `sco`.
+  Dynamic G2+, EE/EG, O and SV shapes use the VM's variable lookup.
+- **Derived event boundary:** the core returns buffered message, draw and
+  choice events with their page and offset. The CLI expands compact kana and
   decodes the caller's code page, default Shift_JIS. Source bytes are never
   interpreted as UTF-8 by the VM.
 - **Observed choice design:** `$` uses global open/closed state at
   `0x438394`, including across page calls (`0x421F52`). Opening records a
   target; closing commits accumulated text. `]` selects and jumps
   (`0x422006`). The text-host design exposes a choice event to the CLI,
-  which reads a one-based number or a supplied answer sequence. Choice
-  execution and this CLI interaction are not implemented yet. They must
-  not use the static decoder's page-local choice flag as runtime state.
+  which reads a one-based number or `--choices`. Empty labels are valid;
+  an empty menu continues. The native table fits 15 targets. Selection
+  clears the list and jumps in the current page. EOF or answer exhaustion
+  stops successfully at the pending choice. Invalid numbers fail there.
 - **Derived hang guard:** `--step-limit N` defaults to 1,000,000 steps since
-  the last emitted message. Messages reset it. Choice events must also
-  reset it when implemented. Reaching the limit returns a typed error.
+  the last visible message or choice. Offscreen draws do not reset it.
+  Waiting again on the same choice executes no instruction. Reaching the
+  limit returns a typed error.
   It is an interpreter guard, not a native timeout.
 
 Allocations use fallible reservation. Fixed capacities are bounded by the
@@ -74,12 +77,47 @@ header. Page IDs in traces use the same zero-based convention as `sco`.
 | `#`, `F3` | Select an address-table item with a one-based index, then read a word relative to the independent data pointer; `0x420400`, `0x4205AB`. Only reads within the loaded data page are implemented. |
 | `DC`, `DS`, `DF`, `DR` | Allocate, bind, fill from the descriptor's static offset, and restore a scalar; `0x423A53`. `DF` does not add the dynamic base variable. |
 | `MS`, `MM` | Store and copy byte strings; `0x41DB25`, `0x41D4F1`. |
-| `R` | Text-row boundary. The terminal already terminates each emitted literal event. |
+| `NB` | Copy contiguous resolved words with memmove overlap behavior; `0x4207AC`. |
+| `US`, `UG` | Save contiguous words with a five-byte block marker, then restore from the end into the requested destination. Partial restores retain the remainder; `0x41F6B7`, `0x41F71F`. Word blocks and calls share the stack limit and marker checks. |
+| `T`, `R` | Set the text cursor, or advance by font height plus spacing and clear at the bottom; `0x41D410`, `0x421B51`, `0x42175A`. |
+| `ZZ1`, `ZZ8` | Write 1 or 65535 to the resolved reference; `0x41E55E`. |
 | `ZZ0` | Halt without evaluating the retained unread `40 7f`; `0x41EAB1`. |
 
 **Derived safety boundary:** empty, overflowing or mismatched call frames
 return typed errors. Native stack overreads and invalid pointers are not
-reproduced. Jumping into an instruction or executing static data also fails.
+reproduced. Each reached address is decoded there, without requiring its
+membership in a static instruction index. Unreachable data is not decoded.
+
+## Text buffering and routing
+
+**Observed:** `0x41F563` accumulates text in `0x437B9C` through the
+pointer at `0x437C9C`. It defers flushing before H or X and while a choice
+is open. Normal flushing calls `0x424343` at `0x41F688`, advances the
+cursor and clears the buffer. Literal extraction alone is not runtime text.
+
+`H` (`0x41C441`) appends fullwidth unsigned decimal digits. Width zero
+keeps all digits. A positive width pads with fullwidth spaces or retains
+the rightmost digits. `X` (`0x41E04C`) appends a stored string up to NUL.
+Both use `0x4244FD`. The VM flushes before the next non-continuation
+instruction. A message's location is its first contribution.
+
+**Observed geometry:** B3 defines message rectangles. B4 with its sixth
+argument zero selects one (`0x41B8C0`, `0x4216F8`, `0x421413`); a
+nonzero sixth argument draws a frame temporarily. `ZM` changes font size,
+`ZL` spacing and `WV` the viewport. Initialized DATA gives region
+(16,300)..(623,392), cursor (16,300), font 16 and spacing 2.
+
+**Derived stdout policy:** a scanner flush is a message when its origin
+lies inside both the active message rectangle and viewport. Other flushes
+become `Host::draw` events and appear only in `--trace`. This excludes
+the offscreen font warm-up and surface labels. Bitmap subtitles have no
+scanner event and are not invented as lines. This rule does not render
+pixels or implement glyph clipping.
+
+**Observed conversion:** `0x424343` uses the fast path at `0x4185C5`
+when text mode is at most one or character delay is zero. That path always
+expands compact kana. ZH's raw flag affects only delayed drawing. The
+terminal uses zero character delay and compact expansion.
 
 ## Text-host substitutions
 
@@ -91,38 +129,70 @@ implemented scenario control flow.
 |---|---|---|
 | `ZT1`, `ZT2..5` | `0x41DF40`: set tick origin; read elapsed/100, 3*elapsed/100, 3*elapsed/50, elapsed/10 into the referenced variable. | The formulas use a virtual clock. Each VM step advances it one millisecond. Timer reads remain nonzero after sufficient execution and polling terminates. |
 | `Y3` | `0x41E0CC` calls `0x42453D`; waits in 60-Hz units and returns input bits to v0. Values 10000/10001 select input-break behavior. | Normal waits advance virtual time immediately and return v0=0, the native no-key result. Mode changes are ignored. |
-| `Y4` | `0x42461B`: Park-Miller state update, multiplier 16807, modulus 2147483647; result is trunc(state*upper/2147483647+1). | Same recurrence and range with deterministic initial seed 1. Native seeds from GetTickCount. A zero upper bound returns 1. |
-| `Y1` | `0x41E0CC` delegates to the text-window routine. | No terminal window effect. |
+| `Y4` | `0x42461B`: signed Schrage division with 16807, 2836 and 127773; add 2147483647 when the difference is nonpositive. Result is trunc(state*upper/2147483647+1), narrowed to u16. | `--seed` defaults to 1; native seeds from GetTickCount. Seed 0 or 2147483647 retains state 2147483647 and can return upper+1, including wrap to zero. Six native seed sequences, 42 calls, match results and states. |
+| `A`, `Y1` | `0x42162B`, `0x42175A`, `0x41E0CC`. | Acknowledge immediately and reset the text cursor. No pixels are cleared. |
 | `MT`, `MV` | `0x41DC41`, `0x41DCF7`. | Consume title/volume arguments; no window or audio effect. |
-| `WW`, `WV` | `0x4246B0`. | Consume surface/window dimensions; no allocation of graphics surfaces. |
-| `B1..4`, `CC`, `CF`, `CS` | `0x41B8C0`, `0x41BD8E`. | Consume window/drawing arguments; no pixels are drawn. |
-| `J0`, `G0`, `PC`, `SP` | `0x41CDB5`, `0x41B192`, `0x41CFD4`, `0x414A5D`. | Consume drawing, palette and sound arguments; no device effect. |
-| `ZC`, `ZM`, `ZS`, `ZE`, `ZD0`, `ZD1`, `ZG` | `0x41E55E`; `ZG` sets a reference index through `0x4233B0`, without writing a result to that variable. | Display, diagnostic and input bindings have no platform effect. |
+| `WW`, `WV`, `B1..4` | `0x4246B0`, `0x41B8C0`. | Retain message geometry and viewport; omit surface allocation, borders and choice-window pixels. |
+| `CB`, `CC`, `CD`, `CE`, `CF`, `CL`, `CM`, `CP`, `CS` | C dispatcher `0x41BD8E`; individual handlers in the SCO opcode table. | Evaluate arguments; omit graphics effects. |
+| `EC`, `EE`, `EG`, `ES` | `0x41C260`. | Evaluate dynamic argument shapes; omit graphics effects. |
+| `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. |
+| `SP`, `SS` | `0x414C42`, `0x414F4B`. | Evaluate audio arguments; omit playback. |
+| `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZG`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`; ZG binds an input reference through `0x4233B0` without writing a value. | Keep text font/spacing where used; omit colors, diagnostics, rasterization and input bindings. Fast text conversion still applies. |
+| `LP` | Missing-file branch, `0x422ECF`. | Evaluate operands, write v0=255 and leave the destination untouched. |
+| `LT`, `QT` | Missing-file branch, `0x422F6D`. | Zero six contiguous words at the resolved destination, then write v0=255. |
+| `QD` | Successful save returns v0=1, `0x423080`. | Report success without writing a save. Later queries still use the absent-save policy. Persistence is incomplete. |
+| `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Query the actual Windows desktop and write width, height and depth as three contiguous words. Cache the metrics. An unavailable platform fails. |
+| `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
+| `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Only the startup/menu adapter below supplies values. Other pointer screens fail. |
+
+**Derived Kichikuou adapter:** the title SCO is pinned by SHA-256
+`f91b0434e095d97b0f6408adb90ad620d810658699752bbda471e9bb92b349f1`.
+Its hitbox table at `0x1235` selects rectangle 6, center (347,331), for
+a fresh start. IM at link 11 `0x2DC`, `0x2F5`, `0x3B9` receives
+released/left/released states. Scenario initialization still executes.
+
+The map SCO is separately pinned by SHA-256
+`b0703c9d437c8221f015ea1c2ea54d9c85b87120789b50815c012865aad681ff`.
+IM at link 13 `0x359`, `0x370`, `0xB26` receives release; `0x13F`
+receives right-click. The link 9 `0x60` drawing poll receives release.
+This opens the scenario's own `$` menu. The adapter does not pick its
+option. Other map clicks, graphical menus and save screens are incomplete.
+All supplied IM results count as stubs.
 
 **Inferred environment:** the virtual clock, seed and absence of key presses
 define a reproducible terminal run. They are not measurements of native
 elapsed time or an assertion that every environment takes identical paths.
-Startup performance variables differ from a real graphics host. Native
-runtime message-order comparison has not been performed.
+Startup performance variables differ from a real graphics host. The native
+clock is not frozen in the runtime comparison; its initial random seed and
+timer baseline are recorded and supplied to the terminal. Its virtual
+elapsed time is a substitution, not a native scheduling model.
 
 ## Current limits
 
-`run <game-data-dir>` accepts `--trace`, `--max-lines`, `--step-limit` and
-`--encoding`. Coverage on stderr counts VM steps, distinct attempted
-commands, stub calls and unimplemented attempts, including on failure.
-Adjacent literal records split by labels coalesce when reached in sequence.
-Unknown effects are not treated as successful stubs.
+`run` accepts `--trace`, `--max-lines`, `--step-limit`, `--encoding`,
+`--choices`, `--seed` and `--clock-baseline`. See [CLI usage](../cli.md).
+Coverage reports executed instructions and commands, messages, draws,
+choices, seed, clock baseline, stub calls and unimplemented attempts,
+including on failure. Unknown effects fail explicitly.
 
-**Observed JP-CD result:** startup emits 54 literal events used to populate
-the offscreen font cache, then returns an unimplemented `LP` error on page
-33 at `0x99d`. They are not story dialogue. All 54 events match `sco text`
-at their executed page/offset. The real regression pins the first eight
-events, all 54 events and the stopping location using counts and hashes.
+**Observed comparison:** JP-CD and JP-update each match 221/221 visible
+raw message buffers and 5/5 option labels up to the first menu. With
+`--choices 5`, each matches 235/235 messages and 10/10 labels through the
+next menu. M1 checks the literal source fragments. H/X-composed messages
+also match their complete native buffers. The first menus are both at
+link 13, offset `0x450`. Counts and hashes are in the
+[game inventory](../games/kichikuou-rance.md).
 
-**Incomplete:** H/X buffer insertion and delayed native message flushing,
-choices, dynamic operand layouts and cross-page `$` state, remaining
-commands, save queries, configurable string dimensions, native diagnostic
-effects, JP-update execution and the runtime oracle. Graphics, audio and
-full playthrough behavior are also unimplemented. Full-page static decoding
-still rejects runtime-dependent layouts before execution. The decoder must
-gain a runtime-aware entry at its own boundary before those pages can run.
+Each run also produces 63 offscreen scanner draws. Six performance-label
+buffers differ: native timing produces graphics/CPU values 1/1, while the
+virtual clock produces 19/1914. These buffers stay off stdout. The other
+57 offscreen buffers match. This does not establish timing fidelity on
+other paths.
+
+**Incomplete:** other scenario branches and pointer screens; execution of
+the changed JP-update page 50; configurable string dimensions; native
+diagnostic dialogs and unchecked-memory behavior; unimplemented commands;
+cross-page data reads; delayed glyph layout; pixels and audio; persistent
+saves/settings; and a full playthrough. Static M1 decoding still requires
+constant-dependent layouts. Runtime decoding handles the reached dynamic
+forms. Non-Windows desktop queries have no host implementation yet.

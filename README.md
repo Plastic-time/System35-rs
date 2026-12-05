@@ -6,9 +6,11 @@ A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
 **Status:** M1 done; M2 in progress. The CLI lists and extracts ALD archive
-sets, disassembles SCO pages and prints their static text. The initial VM
-executes startup code and emits literal text. It stops at unsupported
-commands. A complete game cannot be played yet. See [Milestones](#milestones).
+sets, disassembles SCO pages and prints static text. The VM runs the opening
+scenario in story order, combines dynamic text and accepts numbered choices.
+Both Japanese sets reach the first menu and one subsequent turn. Graphics,
+audio, persistent saves and a complete playthrough remain incomplete.
+See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
 at a copy of the game you own.
@@ -37,6 +39,7 @@ Host crates for windows, rendering and audio arrive with milestone M3.
 - [`docs/formats/`](docs/formats/): file formats. Each claim is marked as
   observed, derived, or inferred.
 - [`docs/games/`](docs/games/): tested titles, file hashes, results.
+- [CLI usage](docs/cli.md): running scenarios, choices, traces and limits.
 
 ## Inspect an archive set
 
@@ -80,18 +83,21 @@ Both Japanese scenario sets re-encode byte-identically on all 201 pages.
 See [SCO evidence and opcode coverage](docs/formats/sco.md) for supported
 headers, original-runtime addresses, code/data boundaries and text comparison.
 
-## Execute startup code
+## Run a scenario
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir> --max-lines 8 --trace
+cargo run -p system35-cli -- run <game-data-dir>
+cargo run -p system35-cli -- run <game-data-dir> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game-data-dir> --max-lines 200
 ```
 
 The data directory must contain the scenario ALD volumes. Execution starts
-at the native entry, follows calls and jumps, and prints reached literal
-events. The first events in Kichikuou Rance initialize an offscreen font
-cache. They are not story dialogue. `--max-lines` stops after N events;
-`--trace` prints page/offset/instruction records to stderr. The display code
-page defaults to Shift_JIS and can be selected with `--encoding`.
+at the native entry and prints visible message buffers in execution order.
+Offscreen font initialization appears only in `--trace`. Choices print
+numbered labels and read stdin. `--choices` supplies answers; exhaustion
+stops at the next choice. `--max-lines` limits messages and excludes option
+labels. Trace and coverage go to stderr. The code page defaults to Shift_JIS
+and can be selected with `--encoding`.
 See [the VM subset and host substitutions](docs/formats/vm.md) for current
 limits, error reporting and `--step-limit`.
 

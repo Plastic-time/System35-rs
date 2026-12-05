@@ -4,7 +4,7 @@
 
 用 Rust 重写的 AliceSoft System 3.5 视觉小说引擎，第一部目标是《鬼畜王ランス》（1996）。
 
-**进度：** M1 已完成，M2 正在实现。CLI 能列出和解出 ALD 卷集，反汇编 SCO 页并输出静态文本。初步 VM 能执行启动代码、输出到达的字面文本。遇到未实现的命令会报错停止。还不能完整游玩。见[里程碑](#里程碑)。
+**进度：** M1 已完成，M2 正在实现。CLI 能查看和解出 ALD 卷集，反汇编 SCO 页并输出静态文本。VM 按剧情顺序执行开场，合并动态文字，接受编号选项。两套日文剧本都能到达第一个菜单，并继续推进一周。画面、声音、持久存档和完整通关仍未完成。见[里程碑](#里程碑)。
 
 本仓库只有引擎代码，不含任何游戏数据，请自备游戏。
 
@@ -31,6 +31,7 @@
 
 - [`docs/formats/`](docs/formats/)：文件格式。每条结论标明是观察到的（observed）、推出来的（derived）还是推测（inferred）。
 - [`docs/games/`](docs/games/)：测过的游戏、文件哈希、结果。
+- [CLI 用法](docs/cli.md)：执行剧本、选项、跟踪和限制。
 
 ## 查看和解包
 
@@ -68,15 +69,18 @@ cargo run -p system35-cli -- sco text <game>SA.ALD
 两套日文剧本各 201 页均已逐字节回编一致。
 支持的头、原版地址、代码与数据边界及文本对照见 [SCO 格式和操作码覆盖](docs/formats/sco.md)。
 
-## 执行启动代码
+## 执行剧本
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir> --max-lines 8 --trace
+cargo run -p system35-cli -- run <game-data-dir>
+cargo run -p system35-cli -- run <game-data-dir> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game-data-dir> --max-lines 200
 ```
 
-数据目录须包含剧本 ALD 分卷。VM 从原版入口开始，执行调用和跳转，输出实际到达的字面文本。
-《鬼畜王ランス》最早的这些文本用于离屏字库预热，还不是剧情台词。
-`--max-lines` 限制输出事件数；`--trace` 在 stderr 显示页号、偏移和指令。
+数据目录须包含剧本 ALD 分卷。VM 从原版入口开始，按实际顺序输出可见消息缓冲区。
+离屏字库预热只出现在 `--trace`，不会混进正文。
+选项显示编号并读取 stdin；`--choices` 提供固定答案，用完后停在下一个选项。
+`--max-lines` 限制消息数，不计选项标签。跟踪和覆盖报告写到 stderr。
 显示代码页默认 Shift_JIS，可用 `--encoding` 选择。
 当前范围、宿主替代行为和 `--step-limit` 见 [VM 记录](docs/formats/vm.md)。
 

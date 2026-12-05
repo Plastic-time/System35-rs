@@ -1,7 +1,7 @@
 # 鬼畜王ランス (Kichikuou Rance)
 
 M0 and M1 target the original Japanese release and its bundled scenario update.
-The initial M2 execution subset is tested on JP-CD.
+The M2 text subset is tested on both scenario sets.
 The repository contains engine code, synthetic fixtures, counts and hashes.
 
 ## Builds
@@ -100,20 +100,58 @@ node tools/verify-sco.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
 The comparison uses the supplied reader directly. It reports all documented
 data-region differences, raw line-grouping differences and opcode counts.
 
-The startup VM reaches 54 font-cache literal events on JP-CD, then stops at
-the unimplemented `LP` command on page 33 at `0x99d`. These are offscreen
-font-cache initialization strings, not story dialogue. A limited eight-event
-run exits successfully. All 54 reached events match `sco text` by executed
-page and offset. See [VM evidence and limits](../formats/vm.md).
+## Text execution
+
+Both scenario sets have the following results with seed 1, clock baseline 0
+and the fresh-install text host. The first choice is link 13, offset `0x450`.
+Default execution stops there on stdin EOF. `--choices 5` advances one turn
+and stops at the next menu when the answer sequence ends.
+
+| Set | Path | Messages | Option labels | Instructions | Command calls / kinds | Stub calls / kinds |
+|---|---|---:|---:|---:|---:|---:|
+| JP-CD | First menu | 221 | 5 | 57,433 | 57,136 / 59 | 7,070 / 37 |
+| JP-update | First menu | 221 | 5 | 57,433 | 57,136 / 59 | 7,070 / 37 |
+| JP-CD | `--choices 5` | 235 | 10 | 58,615 | 58,288 / 59 | 7,217 / 37 |
+| JP-update | `--choices 5` | 235 | 10 | 58,615 | 58,288 / 59 | 7,217 / 37 |
+
+Each path has 63 offscreen draws. Option labels do not count against
+`--max-lines`. Stdout includes messages and numbered option labels, all
+terminated by LF. Its SHA-256 is identical across the two sets:
+
+| Path | Stdout lines | SHA-256 |
+|---|---:|---|
+| First menu | 226 | `1e58c1ab9658535e1616db642cad212f1f64bd1698da6db9b90b295ccc710f45` |
+| `--choices 5` | 245 | `2ef02ebb282778cd2eaa13c71edc8b3a5d82d33056f66b53ae8fbc98f954c39c` |
+
+**pass:** the original runtime was run from fresh copies of the original
+files on an isolated Windows desktop. In each set, the default path matches
+221/221 visible raw message buffers and 5/5 option buffers. The fixed path
+matches 235/235 messages and 10/10 option buffers. The original's actual
+startup seed and timer baseline were recorded and supplied to each VM run.
+Input was supplied through a process-local adapter; native clocks were
+not replaced. This checks message bytes and order, not engine pixel output.
+
+M1 checks all 297/327 executed literal events on the two paths, including
+offscreen text and option text. Of the visible buffers, 215/223 directly
+match literal source text; 6/12 include H/X insertions and match complete
+native buffers. The 57 non-performance offscreen buffers also match.
+Six performance-label buffers differ due to real versus virtual timing;
+they remain out of stdout.
+
+A run with the text observer disabled reaches the same first menu. Its
+640x400 capture is pixel-identical to the observed run. Six seed sequences
+also match the native RNG's result and state for all 42 calls, including
+zero, signed high-bit seeds and a 65535 upper bound. See
+[VM semantics and substitutions](../formats/vm.md).
 
 ## Not tested
 
-- Native game startup and runtime message order, JP-update execution,
-  choice interaction, rendering, audio, menus, saves and a playthrough.
-  Scenario execution beyond the documented startup subset is incomplete.
+- Scenario paths beyond the two documented menus; executing the changed
+  JP-update page 50; other graphical pointer screens; engine rendering,
+  audio, complete menus, persistent saves/settings and a playthrough.
 - Other native runtime builds, titles, footer signatures or packing variants.
-- PMS/RIFF content semantics and runtime SCO command effects. M1 decodes
-  operands and data boundaries; it does not execute them.
+- PMS/RIFF content semantics and SCO command effects outside the documented
+  VM subset. M1 decoding alone does not establish execution behavior.
 - Native Linux execution, Unix symlink behavior, resource-exhaustion failure
   injection, whole-extraction rollback, and archives larger than 4 GiB.
 - Concurrent destination changes, 8.3 aliases, and footer-shaped bytes at the
