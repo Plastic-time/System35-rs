@@ -141,15 +141,8 @@ impl AnimationHost for Driver<'_> {
         regions: &[Rect],
     ) -> std::result::Result<(), Error> {
         system35_host::live::update_shown(self.shown, surface, palette, viewport, regions)?;
-        let source = Rect::new(0, 0, surface.width(), surface.allocated_height());
-        let frame = Frame {
-            width: source.width,
-            height: source.height,
-            indices: surface.region(source)?,
-            palette: *palette,
-        };
         self.window
-            .present_surface_regions(&frame, viewport, regions)
+            .present_surface_regions(surface, palette, viewport, regions)
             .map_err(platform)
     }
     fn wait_until(&mut self, deadline: u32) -> std::result::Result<(), Error> {

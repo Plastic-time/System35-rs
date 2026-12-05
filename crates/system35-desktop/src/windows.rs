@@ -8,7 +8,7 @@ use std::rc::Rc;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::OnceLock;
 
-use system35_host::{Frame, MAX_PIXELS, MAX_SIDE, Rect};
+use system35_host::{Frame, MAX_PIXELS, MAX_SIDE, Palette, Rect, Surface};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -209,22 +209,20 @@ impl Buffer {
         }
     }
 
-    fn write(&mut self, frame: &Frame) -> Result<(), Error> {
-        if (frame.width, frame.height) != self.size
-            || u64::from(frame.width) * u64::from(frame.height) != frame.indices.len() as u64
-        {
+    fn write(&mut self, size: (u32, u32), indices: &[u8], palette: &Palette) -> Result<(), Error> {
+        if size != self.size || u64::from(size.0) * u64::from(size.1) != indices.len() as u64 {
             return Err(Error::FrameDimensions);
         }
         // Flush earlier BitBlt reads before writing the DIB's shared memory.
         // SAFETY: GdiFlush completes prior GDI reads of this exclusively owned DIB before Rust writes to its storage.
         check(unsafe { GdiFlush() }, "GdiFlush")?;
-        let bytes = frame.indices.len() * 4;
+        let bytes = indices.len() * 4;
         // SAFETY: new allocated exactly size.width*size.height*4 writable bytes.
         // The checks above bind this length to that allocation. This exclusive
         // borrow and GdiFlush exclude concurrent Rust writes and GDI reads.
         let pixels = unsafe { std::slice::from_raw_parts_mut(self.pixels, bytes) };
-        for (pixel, &index) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&frame.indices) {
-            let [r, g, b] = frame.palette[index as usize];
+        for (pixel, &index) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(indices) {
+            let [r, g, b] = palette[index as usize];
             pixel.copy_from_slice(&[b, g, r, 0]);
         }
         Ok(())
@@ -426,16 +424,8 @@ impl Window {
             return Err(Error::FrameDimensions);
         }
         let size = (frame.width, frame.height);
+        self.write_buffer(size, &frame.indices, &frame.palette)?;
         self.events.source.set(Rect::new(0, 0, size.0, size.1));
-        {
-            let mut buffer = self.events.buffer.borrow_mut();
-            if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
-                *buffer = Some(Buffer::new(size)?);
-            }
-            if let Some(buffer) = buffer.as_mut() {
-                buffer.write(frame)?;
-            }
-        }
         if self.events.logical.replace(size) != size {
             resize_centered(handle, size)?;
         }
@@ -451,40 +441,34 @@ impl Window {
         self.failure()
     }
 
-    /// Convert the DIB once, then submit each native dirty rectangle directly.
+    /// Mirror the whole surface DIB once, then submit each native dirty
+    /// rectangle directly from it.
     pub fn present_surface_regions(
         &self,
-        frame: &Frame,
+        surface: &Surface,
+        palette: &Palette,
         viewport: Rect,
         regions: &[Rect],
     ) -> Result<(), Error> {
-        if frame.width == 0
-            || frame.height == 0
-            || frame.width > MAX_SIDE
-            || frame.height > MAX_SIDE + 16
-            || frame.indices.len() as u64 != u64::from(frame.width) * u64::from(frame.height)
-            || frame.indices.len() > MAX_PIXELS
+        let size = (surface.width(), surface.allocated_height());
+        let indices = surface.allocated_pixels();
+        if size.0 == 0
+            || size.1 == 0
+            || size.0 > MAX_SIDE
+            || size.1 > MAX_SIDE + 16
+            || indices.len() as u64 != u64::from(size.0) * u64::from(size.1)
+            || indices.len() > MAX_PIXELS
             || viewport.x < 0
             || viewport.y < 0
-            || i64::from(viewport.x) + i64::from(viewport.width) > i64::from(frame.width)
-            || i64::from(viewport.y) + i64::from(viewport.height) > i64::from(frame.height)
+            || i64::from(viewport.x) + i64::from(viewport.width) > i64::from(size.0)
+            || i64::from(viewport.y) + i64::from(viewport.height) > i64::from(size.1)
         {
             return Err(Error::FrameDimensions);
         }
         let handle = self.handle()?;
         self.events.frozen.set(false);
+        self.write_buffer(size, indices, palette)?;
         self.events.source.set(viewport);
-        {
-            let mut buffer = self.events.buffer.borrow_mut();
-            let size = (frame.width, frame.height);
-            if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
-                *buffer = Some(Buffer::new(size)?);
-            }
-            buffer
-                .as_mut()
-                .ok_or(Error::FrameDimensions)?
-                .write(frame)?;
-        }
         self.set_viewport_size((viewport.width, viewport.height))?;
         // SAFETY: the HWND and source buffer remain owned on this GUI thread.
         // Each acquired client DC is released, including on a projection error.
@@ -533,6 +517,25 @@ impl Window {
             ReleaseDC(handle, dc);
             result
         }
+    }
+
+    /// Paint reads `events.source` from this buffer, so callers set the source
+    /// only after the write has succeeded.
+    fn write_buffer(
+        &self,
+        size: (u32, u32),
+        indices: &[u8],
+        palette: &Palette,
+    ) -> Result<(), Error> {
+        let mut buffer = self.events.buffer.borrow_mut();
+        if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
+            *buffer = None;
+            *buffer = Some(Buffer::new(size)?);
+        }
+        buffer
+            .as_mut()
+            .ok_or(Error::FrameDimensions)?
+            .write(size, indices, palette)
     }
 
     /// Drains this GUI thread's messages. False means this window was closed.

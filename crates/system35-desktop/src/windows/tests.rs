@@ -43,11 +43,16 @@ fn window_buffer_rejects_mismatched_frames_before_borrowing_dib_memory() {
     on_hidden_desktop(|| {
         prepare_thread().unwrap();
         let mut buffer = Buffer::new((4, 4)).unwrap();
-        assert_eq!(buffer.write(&frame(1, 1)), Err(Error::FrameDimensions));
-        let mut short = frame(4, 4);
-        short.indices.truncate(3);
-        assert_eq!(buffer.write(&short), Err(Error::FrameDimensions));
-        buffer.write(&frame(4, 4)).unwrap();
+        let palette = [[0; 3]; 256];
+        assert_eq!(
+            buffer.write((1, 1), &[0], &palette),
+            Err(Error::FrameDimensions)
+        );
+        assert_eq!(
+            buffer.write((4, 4), &[0; 3], &palette),
+            Err(Error::FrameDimensions)
+        );
+        buffer.write((4, 4), &[0; 16], &palette).unwrap();
     });
 }
 
@@ -88,15 +93,15 @@ fn window_partial_blits_keep_independent_rounding_at_noninteger_scale() {
         window.present(&base).unwrap();
         resize(&window, (181, 121));
         window.pump().unwrap();
-        let mut surface = Frame {
-            width: 5,
-            height: 5,
-            indices: vec![0; 25],
-            palette: base.palette,
-        };
-        surface.indices[12] = 1;
+        let mut surface = system35_host::Surface::new(5, 5).unwrap();
+        surface.fill(Rect::new(2, 2, 1, 1), 1);
         window
-            .present_surface_regions(&surface, Rect::new(1, 1, 3, 3), &[Rect::new(2, 2, 1, 1)])
+            .present_surface_regions(
+                &surface,
+                &base.palette,
+                Rect::new(1, 1, 3, 3),
+                &[Rect::new(2, 2, 1, 1)],
+            )
             .unwrap();
         assert_eq!(pixel(&window, 60, 40), [255, 0, 0]);
         assert_eq!(pixel(&window, 119, 79), [255, 0, 0]);

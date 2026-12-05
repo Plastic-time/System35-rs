@@ -63,7 +63,13 @@ mod unsupported {
             Err(Error::WindowsOnly)
         }
 
-        pub fn present_surface_regions(&self, _: &Frame, _: Rect, _: &[Rect]) -> Result<(), Error> {
+        pub fn present_surface_regions(
+            &self,
+            _: &system35_host::Surface,
+            _: &system35_host::Palette,
+            _: Rect,
+            _: &[Rect],
+        ) -> Result<(), Error> {
             Err(Error::WindowsOnly)
         }
 

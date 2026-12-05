@@ -62,6 +62,11 @@ impl Surface {
         &self.pixels[..self.width as usize * self.height as usize]
     }
 
+    /// Every allocated row, as GDI sees the native DIB.
+    pub fn allocated_pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
     /// Rows in the native DIB, including the sixteen scratch rows.
     pub fn allocated_height(&self) -> u32 {
         (self.pixels.len() / self.width as usize) as u32
