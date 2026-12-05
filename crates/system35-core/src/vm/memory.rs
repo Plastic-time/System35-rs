@@ -27,7 +27,32 @@ pub(super) fn filled<T: Clone>(count: usize, value: T) -> Result<Vec<T>, ErrorKi
     Ok(result)
 }
 
+fn copied<T: Clone>(values: &[T]) -> Result<Vec<T>, ErrorKind> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(values.len())
+        .map_err(|_| ErrorKind::Allocation("saved memory"))?;
+    result.extend_from_slice(values);
+    Ok(result)
+}
+
 impl Memory {
+    pub fn snapshot(&self) -> Result<Self, ErrorKind> {
+        let mut arrays = std::array::from_fn(|_| Vec::new());
+        for (destination, source) in arrays.iter_mut().zip(&self.arrays) {
+            *destination = copied(source)?;
+        }
+        let mut strings = filled(self.strings.len(), Vec::new())?;
+        for (destination, source) in strings.iter_mut().zip(&self.strings) {
+            *destination = copied(source)?;
+        }
+        Ok(Self {
+            values: copied(&self.values)?,
+            aliases: copied(&self.aliases)?,
+            arrays,
+            strings,
+        })
+    }
     pub fn write_words_before(&mut self, index: u16, words: &[u16]) -> Result<(), ErrorKind> {
         let (slot, end) = self.address(index)?;
         let array = match slot {

@@ -1,0 +1,123 @@
+use super::{ErrorKind, Memory};
+
+pub(super) struct Save {
+    pub slot: u16,
+    pub memory: Memory,
+    pub modified: [u16; 6],
+}
+
+pub(super) fn slot(number: u16) -> u16 {
+    number.saturating_sub(1).min(25)
+}
+
+/// Virtual local time starts on 2000-01-01; a u32 millisecond clock spans 49 days.
+pub(super) fn timestamp(ticks: u32) -> [u16; 6] {
+    let seconds = ticks / 1000;
+    let days = seconds / 86400;
+    let (month, day) = if days < 31 {
+        (1, days + 1)
+    } else {
+        (2, days - 30)
+    };
+    [
+        2000,
+        month,
+        day as u16,
+        (seconds / 3600 % 24) as u16,
+        (seconds / 60 % 60) as u16,
+        (seconds % 60) as u16,
+    ]
+}
+
+impl Save {
+    pub fn transfer(
+        &mut self,
+        live: &mut Memory,
+        variable: u16,
+        count: u16,
+        write: bool,
+    ) -> Result<bool, ErrorKind> {
+        let index = usize::from(variable);
+        let alias = *live
+            .aliases
+            .get(index)
+            .ok_or(ErrorKind::Bounds("save variable"))?;
+        let (source, destination, source_byte, destination_byte, length): (
+            &[u16],
+            &mut [u16],
+            usize,
+            usize,
+            usize,
+        ) = if let Some(alias) = alias {
+            let array = usize::from(alias.array);
+            let offset = usize::from(
+                *live
+                    .values
+                    .get(usize::from(alias.base))
+                    .ok_or(ErrorKind::Bounds("save array base"))?,
+            ) + usize::from(alias.offset);
+            let saved = self
+                .memory
+                .arrays
+                .get_mut(array)
+                .ok_or(ErrorKind::Bounds("save array"))?;
+            if saved.is_empty() {
+                return Ok(false);
+            }
+            let length = saved.len() - 2; // QD serializes N words, excluding DC's two extra words.
+            let saved = &mut saved[..length];
+            let current = live
+                .arrays
+                .get_mut(array)
+                .ok_or(ErrorKind::Bounds("save array"))?;
+            // The native array helpers seek by bytes and transfer count bytes.
+            // Their live-memory pointer still uses a word offset.
+            if write {
+                (
+                    current.as_slice(),
+                    saved,
+                    2 * offset,
+                    offset,
+                    usize::from(count),
+                )
+            } else {
+                (
+                    saved,
+                    current.as_mut_slice(),
+                    offset,
+                    2 * offset,
+                    usize::from(count),
+                )
+            }
+        } else if write {
+            (
+                live.values.as_slice(),
+                self.memory.values.as_mut_slice(),
+                2 * index,
+                2 * index,
+                2 * usize::from(count),
+            )
+        } else {
+            (
+                self.memory.values.as_slice(),
+                live.values.as_mut_slice(),
+                2 * index,
+                2 * index,
+                2 * usize::from(count),
+            )
+        };
+        if source_byte + length > 2 * source.len()
+            || destination_byte + length > 2 * destination.len()
+        {
+            return Err(ErrorKind::Bounds("save word span"));
+        }
+        for index in 0..length {
+            let at = source_byte + index;
+            let byte = (source[at / 2] >> (8 * (at % 2))) & 255;
+            let at = destination_byte + index;
+            let shift = 8 * (at % 2);
+            destination[at / 2] = (destination[at / 2] & !(255 << shift)) | (byte << shift);
+        }
+        Ok(length != 0)
+    }
+}

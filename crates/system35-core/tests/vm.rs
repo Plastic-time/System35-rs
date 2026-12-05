@@ -492,13 +492,72 @@ fn zero_word_restore_preserves_a_nonempty_block_and_discards_an_empty_marker() {
 
 #[test]
 fn missing_host_capabilities_are_not_memory_bounds_errors() {
-    for body in [
-        b"ZZ\x03\x81\x7f".as_slice(),
-        b"IM\x81\x7f\x82\x7f",
-        b"IK\0",
-    ] {
+    for body in [b"ZZ\x03\x81\x7f".as_slice(), b"IM\x81\x7f\x82\x7f", b"IK\0"] {
         let mut vm = Vm::new(20).unwrap();
         let error = execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap_err();
         assert!(error.to_string().contains("host unavailable:"), "{error}");
+    }
+}
+
+#[test]
+fn saves_remain_queryable_and_partial_writes_update_the_same_slot() {
+    let body = b"!\x8a\x47\x7fQD\x41\x7f!\x8a\x49\x7f\
+        LP\x41\x7f\x8a\x7f\x41\x7f!\x8b\x80\x7f!\x8c\x8a\x7f\
+        !\x8a\x45\x7fQP\x41\x7f\x8a\x7f\x41\x7f!\x8d\x80\x7f\
+        !\x8a\x40\x7fLP\x41\x7f\x8a\x7f\x41\x7f\
+        LT\x41\x7f\x94\x7fQT\x41\x7f\x9a\x7fZZ\0";
+    let mut vm = Vm::new(100).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(11).unwrap(), 0, "LP must find the QD slot");
+    assert_eq!(vm.variable(12).unwrap(), 7, "QD retains the saved words");
+    assert_eq!(vm.variable(13).unwrap(), 1, "QP reports success");
+    assert_eq!(vm.variable(10).unwrap(), 5, "LP sees the later QP write");
+    assert_eq!(vm.variable(0).unwrap(), 0, "QT finds the slot");
+    let date: Vec<_> = (20..26).map(|i| vm.variable(i).unwrap()).collect();
+    assert_eq!(date, [2000, 1, 1, 0, 0, 0]);
+    assert_eq!(
+        date,
+        (26..32)
+            .map(|i| vm.variable(i).unwrap())
+            .collect::<Vec<_>>()
+    );
+    let mut fresh = Vm::new(100).unwrap();
+    execute(
+        &mut fresh,
+        &[page(0, b"LP\x41\x7f\x8a\x7f\x41\x7fZZ\0")],
+        &mut Clock::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fresh.variable(0).unwrap(),
+        255,
+        "slots are private to a VM run"
+    );
+}
+
+#[test]
+fn partial_save_writes_do_not_create_a_missing_slot() {
+    let mut vm = Vm::new(100).unwrap();
+    execute(
+        &mut vm,
+        &[page(0, b"QP\x42\x7f\x8a\x7f\x41\x7fZZ\0")],
+        &mut Clock::default(),
+    )
+    .unwrap();
+    assert_eq!(vm.variable(0).unwrap(), 255);
+}
+
+#[test]
+fn a_saved_slot_restores_words_and_normalizes_zero_and_large_slot_numbers() {
+    for (saved, queried) in [(0x40, 0x41), (0x5a, 0x5b)] {
+        let mut body = b"!\x8a\x47\x7fQD".to_vec();
+        body.extend([saved, 0x7f]);
+        body.extend(b"!\x8a\x49\x7fLP");
+        body.extend([queried, 0x7f]);
+        body.extend(b"\x8a\x7f\x41\x7fZZ\0");
+        let mut vm = Vm::new(100).unwrap();
+        execute(&mut vm, &[page(0, &body)], &mut Clock::default()).unwrap();
+        assert_eq!(vm.variable(10).unwrap(), 7);
+        assert_eq!(vm.variable(0).unwrap(), 0);
     }
 }

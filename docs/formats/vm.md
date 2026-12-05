@@ -138,9 +138,10 @@ implemented scenario control flow.
 | `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. |
 | `SP`, `SS` | `0x414C42`, `0x414F4B`. | Evaluate audio arguments; omit playback. |
 | `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZG`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`; ZG binds an input reference through `0x4233B0` without writing a value. | Keep text font/spacing where used; omit colors, diagnostics, rasterization and input bindings. Fast text conversion still applies. |
-| `LP` | Missing-file branch, `0x422ECF`. | Evaluate operands, write v0=255 and leave the destination untouched. |
-| `LT`, `QT` | Missing-file branch, `0x422F6D`. | Zero six contiguous words at the resolved destination, then write v0=255. |
-| `QD` | Successful save returns v0=1, `0x423080`. | Report success without writing a save. Later queries still use the absent-save policy. Persistence is incomplete. |
+| `QD` | `0x423080`, variable writer `0x41A5C3`, strings `0x41DE18`, arrays `0x423DED`. | Snapshot the VM's variable, descriptor, array and string banks in a run-local slot before writing v0=1. No disk access. Full checkpoint loading remains incomplete. |
+| `LP` | `0x422ECF` and `0x41A65B`. | A missing slot writes v0=255 without changing the destination. An existing slot restores the requested bank range and then writes v0=0. |
+| `QP` | `0x4231C3` and `0x41A6DD`. | A missing slot writes v0=255. An existing slot copies the requested live range into that slot, updates its virtual modification time, then writes v0=1. |
+| `LT`, `QT` | `0x422F6D`. | A missing slot zeros six contiguous words and writes v0=255. An existing slot writes year/month/day/hour/minute/second and v0=0. Virtual local time starts at 2000-01-01 plus the host's u32 millisecond clock. |
 | `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer, including 1920×1080×32 for the recorded environment. No platform query or subprocess is needed. |
 | `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
 | `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Only the startup/menu adapter below supplies values. Other pointer screens fail. |
@@ -169,6 +170,24 @@ ZZ3 values on these paths. Both 32-bpp answers take the same depth branch;
 the width and height do not affect it. This does not establish identical
 behavior for every desktop depth or scenario path. A missing capability
 in a different host returns `HostUnavailable`, separately from memory bounds.
+
+**Observed slot and partial-transfer rules:** `0x422D00` maps slot 0 to 1
+and clamps numbers above 26 to 26. All five commands share this mapping.
+Scalar LP/QP transfer N words at the variable's raw bank index. A current
+array descriptor instead selects `0x4241ED`/`0x424157`: the saved array is
+sought by slot, the file offset is the live base value plus the static
+offset in **bytes**, and the transfer length is N **bytes**. The live memory
+offset is still in words. These units are preserved. QD serializes only
+the allocated N words, excluding DC's two extra words. A saved array that
+does not exist leaves the data unchanged; LP/QP still return 0/1. Transfers
+outside an implemented bank return a bounds error; native memory overreads
+and transfers into another serialized section are not reproduced.
+
+**Observed turn-save branch:** QD(1) at link 33 `0xBB` creates the slot.
+LP(1) at `0x9EE` now returns zero. The condition immediately afterward
+therefore executes both QP at `0xA00` and `0xA09`, matching the same native
+filename table at `0x479258`. Later queries see those changes. Before any
+QD, the run still starts with no save data.
 
 **Inferred environment:** the virtual clock, seed and absence of key presses
 define a reproducible terminal run. They are not measurements of native

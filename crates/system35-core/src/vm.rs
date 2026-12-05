@@ -1,6 +1,7 @@
 //! Incremental execution of decoded S350 pages. See `docs/formats/vm.md`.
 
 mod memory;
+mod save;
 mod text;
 
 use std::fmt;
@@ -180,6 +181,7 @@ pub struct Vm {
     page: u32,
     offset: Option<u32>,
     memory: Memory,
+    saves: Vec<save::Save>,
     stack: Vec<Frame>,
     stack_bytes: usize,
     data: Option<Location>,
@@ -208,6 +210,7 @@ impl Vm {
             page: 0,
             offset: None,
             memory: Memory::new().map_err(|kind| Error { location, kind })?,
+            saves: Vec::new(),
             stack: Vec::new(),
             stack_bytes: 0,
             data: None,
@@ -679,20 +682,46 @@ impl Vm {
                 self.text.y = self.value(operands, 1)?;
             }
             b"QD" => {
-                let slot = self.value(operands, 0)?;
+                let number = self.value(operands, 0)?;
+                let slot = save::slot(number);
+                let saved = save::Save {
+                    slot,
+                    memory: self.memory.snapshot()?,
+                    modified: save::timestamp(host.ticks()),
+                };
+                if let Some(previous) = self.saves.iter_mut().find(|save| save.slot == slot) {
+                    *previous = saved;
+                } else {
+                    self.saves
+                        .try_reserve(1)
+                        .map_err(|_| ErrorKind::Allocation("save slots"))?;
+                    self.saves.push(saved);
+                }
                 self.memory.write(0, 1)?;
-                host.command(opcode, &[slot], None);
+                host.command(opcode, &[number], None);
                 return Ok(true);
             }
-            b"LP" | b"LT" | b"QT" => {
-                self.value(operands, 0)?;
-                if opcode.bytes() == b"LP" {
-                    self.value(operands, 2)?;
-                    reference(operands, 1)?;
-                } else {
-                    self.memory.write_words(reference(operands, 1)?, &[0; 6])?;
+            b"LP" | b"QP" | b"LT" | b"QT" => {
+                let slot = save::slot(self.value(operands, 0)?);
+                let variable = reference(operands, 1)?;
+                let partial = matches!(opcode.bytes(), b"LP" | b"QP");
+                let count = if partial { self.value(operands, 2)? } else { 0 };
+                let mut status = 255;
+                if let Some(saved) = self.saves.iter_mut().find(|save| save.slot == slot) {
+                    if partial {
+                        let write = opcode.bytes() == b"QP";
+                        if saved.transfer(&mut self.memory, variable, count, write)? && write {
+                            saved.modified = save::timestamp(host.ticks());
+                        }
+                        status = u16::from(write);
+                    } else {
+                        self.memory.write_words(variable, &saved.modified)?;
+                        status = 0;
+                    }
+                } else if !partial {
+                    self.memory.write_words(variable, &[0; 6])?;
                 }
-                self.memory.write(0, 255)?;
+                self.memory.write(0, status)?;
                 return Ok(true);
             }
             b"NB" => {
