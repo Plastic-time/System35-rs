@@ -1,0 +1,298 @@
+use system35_core::image::{Header, IndexedImage, Rgb};
+use system35_core::sco::Opcode;
+use system35_core::vm::GraphicResult;
+use system35_host::{Error, Frame, MAX_PIXELS, MAX_SIDE, Rect, Scene, Surface, fade_step};
+
+fn op(opcode: &[u8]) -> Opcode {
+    let mut body = opcode.to_vec();
+    for _ in 0..16 {
+        body.extend([0x40, 0x7f]);
+    }
+    let mut bytes = b"S350".to_vec();
+    bytes.extend(32u32.to_le_bytes());
+    bytes.extend((32 + body.len() as u32).to_le_bytes());
+    bytes.resize(32, 0);
+    bytes.extend(body);
+    let page = system35_core::sco::ExecutablePage::decode(&bytes).unwrap();
+    let instruction = page.instruction(32, false, |_| Some(0)).unwrap();
+    let system35_core::sco::InstructionKind::Command { opcode, .. } = instruction.kind else {
+        panic!("expected command");
+    };
+    opcode
+}
+fn command(scene: &mut Scene, bytes: &[u8], values: &[u16]) -> GraphicResult {
+    scene
+        .command(op(bytes), values, |_| panic!("unexpected image load"))
+        .unwrap()
+}
+fn image() -> IndexedImage {
+    let mut palette = [Rgb::default(); 256];
+    palette[18] = Rgb {
+        red: 12,
+        green: 34,
+        blue: 56,
+    };
+    palette[35] = Rgb {
+        red: 87,
+        green: 65,
+        blue: 43,
+    };
+    IndexedImage {
+        header: Header {
+            x: 2,
+            y: 1,
+            width: 2,
+            height: 2,
+            palette_mask: 2,
+        },
+        pixels: vec![18, 35, 35, 18],
+        palette,
+    }
+}
+
+#[test]
+fn surface_dimensions_and_real_storage_are_bounded_before_allocation() {
+    for (w, h) in [
+        (0, 1),
+        (1, 0),
+        (MAX_SIDE + 1, 1),
+        (1, MAX_SIDE + 1),
+        (MAX_SIDE, MAX_SIDE),
+    ] {
+        assert!(Surface::new(w, h).is_err(), "{w}x{h}");
+    }
+    let height = MAX_PIXELS as u32 / MAX_SIDE - 16;
+    assert!(Surface::new(MAX_SIDE, height).is_ok());
+    assert!(Surface::new(MAX_SIDE, height + 1).is_err());
+    assert_eq!(Surface::new(9, 1).unwrap().width(), 16);
+}
+
+#[test]
+fn fills_clip_negative_and_oversized_rectangles_without_wrapping() {
+    let mut surface = Surface::new(8, 3).unwrap();
+    surface.fill(Rect::new(-2, -1, 5, 3), 7);
+    assert_eq!(
+        surface.pixels(),
+        &[
+            7, 7, 7, 0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    surface.fill(Rect::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX), 9);
+    assert_eq!(surface.pixels().iter().filter(|&&n| n == 7).count(), 6);
+}
+
+#[test]
+fn image_blits_clip_both_axes_and_retain_transparent_destination_indices() {
+    let mut surface = Surface::new(8, 2).unwrap();
+    surface.fill(Rect::new(0, 0, 8, 2), 9);
+    surface.image(&image(), -1, -1, Some(18)).unwrap();
+    assert!(surface.pixels().iter().all(|&n| n == 9));
+    surface.image(&image(), 7, 0, Some(18)).unwrap();
+    assert_eq!(surface.pixels()[7], 9);
+    assert_eq!(surface.pixels()[15], 35);
+    let mut malformed = image();
+    malformed.pixels.pop();
+    assert!(surface.image(&malformed, 0, 0, None).is_err());
+}
+
+#[test]
+fn opaque_copies_use_memmove_while_masked_copies_preserve_native_forward_order() {
+    let mut surface = Surface::new(8, 2).unwrap();
+    for x in 0..8 {
+        surface.fill(Rect::new(x, 0, 1, 1), x as u8 + 1);
+    }
+    surface.copy(Rect::new(0, 0, 6, 1), 2, 0, None).unwrap();
+    assert_eq!(&surface.pixels()[..8], &[1, 2, 1, 2, 3, 4, 5, 6]);
+    surface.copy(Rect::new(2, 0, 6, 1), 0, 0, None).unwrap();
+    assert_eq!(&surface.pixels()[..8], &[1, 2, 3, 4, 5, 6, 5, 6]);
+    surface.copy(Rect::new(0, 0, 8, 1), 0, 1, None).unwrap();
+    assert_eq!(&surface.pixels()[..8], &surface.pixels()[8..]);
+    surface.copy(Rect::new(0, 0, 7, 1), 1, 0, Some(99)).unwrap();
+    assert_eq!(&surface.pixels()[..8], &[1; 8]);
+    surface.copy(Rect::new(-2, 1, 5, 1), 4, 0, None).unwrap();
+    assert_eq!(&surface.pixels()[6..8], &[1, 2]);
+}
+
+#[test]
+fn native_fades_have_eight_signed_integer_steps_and_reject_other_step_numbers() {
+    let mut a = [[0; 3]; 256];
+    let mut b = [[255; 3]; 256];
+    a[1] = [255, 17, 8];
+    b[1] = [0, 8, 17];
+    assert_eq!(fade_step(&a, &b, 1).unwrap()[0], [32; 3]);
+    assert_eq!(fade_step(&a, &b, 1).unwrap()[1], [223, 15, 10]);
+    assert_eq!(fade_step(&a, &b, 8).unwrap(), b);
+    assert!(fade_step(&a, &b, 0).is_err());
+    assert!(fade_step(&a, &b, 9).is_err());
+}
+
+#[test]
+fn palette_groups_transparent_indices_and_pc_bits_are_independent() {
+    let mut scene = Scene::with_palette([[3; 3]; 256]).unwrap();
+    scene
+        .command(op(b"G\x01"), &[1, 18], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.logical_palette()[18], [3; 3]);
+    assert_eq!(scene.logical_palette()[35], [3; 3]);
+    assert_eq!(scene.surface().pixels()[640 + 2], 0);
+    assert_eq!(scene.surface().pixels()[640 + 3], 35);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.logical_palette()[18], [12, 34, 56]);
+    assert_eq!(scene.logical_palette()[35], [3; 3]);
+    assert_eq!(scene.logical_palette()[0], [3; 3]);
+    assert_eq!(scene.logical_palette()[246], [3; 3]);
+    command(&mut scene, b"PC", &[2]);
+    let mut changed = image();
+    changed.palette[18].red = 99;
+    changed.pixels.fill(35);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(changed.clone())))
+        .unwrap();
+    assert_eq!(scene.logical_palette()[18], [99, 34, 56]);
+    assert_eq!(scene.surface().pixels()[640 + 2], 18);
+}
+
+#[test]
+fn black_and_white_fades_keep_logical_colours_until_a_fade_in() {
+    let mut scene = Scene::with_palette([[7; 3]; 256]).unwrap();
+    assert_eq!(
+        command(&mut scene, b"PF\x01", &[1]),
+        GraphicResult::Value(0)
+    );
+    assert_eq!(scene.palette(), &[[0; 3]; 256]);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.palette()[18], [0; 3]);
+    assert_eq!(scene.logical_palette()[18], [12, 34, 56]);
+    command(&mut scene, b"PF\0", &[0]);
+    assert_eq!(scene.palette()[18], [12, 34, 56]);
+    assert_eq!(scene.palette()[255], [0; 3]);
+    command(&mut scene, b"PW\x03", &[1, 0]);
+    assert_eq!(scene.palette(), &[[255; 3]; 256]);
+    command(&mut scene, b"PW\x02", &[1, 0]);
+    assert_eq!(scene.palette(), scene.logical_palette());
+}
+
+#[test]
+fn j_positions_have_one_shot_precedence_relative_offsets_and_explicit_reset() {
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    command(&mut scene, b"J\x02", &[10, 10]);
+    command(&mut scene, b"J\x01", &[3, 4]);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.surface().pixels()[5 * 640 + 5], 18);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.surface().pixels()[10 * 640 + 10], 18);
+    command(&mut scene, b"J\x04", &[]);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.surface().pixels()[640 + 2], 18);
+    command(&mut scene, b"J\0", &[50, 50]);
+    scene
+        .command(op(b"G\0"), &[0], |_| panic!("zero is not loaded"))
+        .unwrap();
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.surface().pixels()[50 * 640 + 50], 0);
+}
+
+#[test]
+fn missing_links_are_a_reported_native_noop_but_decode_errors_propagate() {
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    for _ in 0..2 {
+        scene.command(op(b"G\0"), &[340], |_| Ok(None)).unwrap();
+    }
+    assert_eq!(scene.missing_images(), &[340]);
+    assert!(
+        scene
+            .command(op(b"G\0"), &[1], |_| Err(Error::Bounds("test")))
+            .is_err()
+    );
+}
+
+#[test]
+fn nonoverlapping_animated_copy_endpoints_match_each_native_direction() {
+    for effect in 1..=4 {
+        let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+        command(&mut scene, b"CF", &[20, 10, 4, 3, 42]);
+        assert_eq!(
+            command(&mut scene, b"CE", &[20, 10, 4, 3, 30, 10, effect, 0, 0]),
+            GraphicResult::Value(0)
+        );
+        assert_eq!(
+            scene.surface().region(Rect::new(30, 10, 4, 3)).unwrap(),
+            vec![42; 12]
+        );
+        assert!(
+            scene
+                .command(op(b"CE"), &[20, 10, 4, 3, 21, 10, effect, 0, 0], |_| Ok(
+                    None
+                ))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn message_windows_preserve_or_fill_the_interior_and_draw_seven_native_outlines() {
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    command(&mut scene, b"CF", &[0, 0, 50, 50, 7]);
+    command(&mut scene, b"ZC", &[5, 22]);
+    command(&mut scene, b"ZC", &[6, 18]);
+    command(&mut scene, b"B\x03", &[1, 16, 16, 4, 3, 1]);
+    command(&mut scene, b"B\x04", &[1, 1, 0, 0, 1, 0]);
+    assert_eq!(scene.surface().pixels()[16 * 640 + 16], 7);
+    for (distance, expected) in [
+        (7, 18),
+        (6, 22),
+        (5, 22),
+        (4, 18),
+        (3, 22),
+        (2, 18),
+        (1, 18),
+    ] {
+        assert_eq!(scene.surface().pixels()[16 * 640 + 16 - distance], expected);
+    }
+    command(&mut scene, b"Y", &[1, 0]);
+    assert_eq!(scene.surface().pixels()[16 * 640 + 16], 18);
+    command(&mut scene, b"B\x04", &[1, 1, 0, 0, 0, 1]);
+    assert_eq!(scene.surface().pixels()[16 * 640 + 16], 7);
+    assert!(
+        scene
+            .command(op(b"B\x03"), &[0, 0, 0, 1, 1, 0], |_| Ok(None))
+            .is_err()
+    );
+}
+
+#[test]
+fn indexed_png_roundtrips_the_palette_and_indices_without_rgb_conversion() {
+    let mut palette = [[0; 3]; 256];
+    palette[18] = [12, 34, 56];
+    let frame = Frame {
+        width: 2,
+        height: 1,
+        indices: vec![18, 0],
+        palette,
+    };
+    let mut bytes = Vec::new();
+    frame.write_png(&mut bytes).unwrap();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    assert_eq!(
+        decoder.info().palette.as_deref().unwrap()[54..57],
+        [12, 34, 56]
+    );
+    let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+    let info = decoder.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Indexed);
+    assert_eq!(&pixels[..2], &[18, 0]);
+}
