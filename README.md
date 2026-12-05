@@ -1,15 +1,15 @@
-# system35-rs
+# System35-rs
 
 <p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M1 implemented; verification pending. The CLI lists and extracts
+**Status:** M1 done. The CLI lists and extracts
 ALD archive sets, disassembles SCO pages and prints their static text. It
 does not run a game yet. See [Milestones](#milestones).
 
-system35-rs contains engine code only. It ships no game data. To play, point it
+System35-rs contains engine code only. It ships no game data. To play, point it
 at a copy of the game you own.
 
 ## Layout
@@ -24,7 +24,7 @@ Host crates for windows, rendering and audio arrive with milestone M3.
 ## Milestones
 
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
-2. **M1 scenarios (implemented)**: decode SCO pages, disassemble and re-encode.
+2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics**: PMS/QNT/VSP images, sprites, text window, fonts.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
