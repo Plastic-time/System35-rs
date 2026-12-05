@@ -1,0 +1,38 @@
+name: Game report
+description: A System 3.5 game that won't start, stops partway, or shows the wrong text
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't attach game files, extracted images or scenarios, and don't post download links. Screenshots of System35-rs are fine as long as they aren't explicit.
+  - type: input
+    id: game
+    attributes:
+      label: Game and edition
+      placeholder: Title, year, disc or download edition, and patch version
+    validations:
+      required: true
+  - type: input
+    id: scenario
+    attributes:
+      label: Scenario archive
+      description: File name and SHA-256 of the scenario ALD volume (the file ending in SA.ALD).
+  - type: input
+    id: commit
+    attributes:
+      label: System35-rs commit
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Where in the game it happened, what you expected and what you saw. Let us know if you compared it with the original engine.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output
+      description: Please include the coverage lines printed when the program exits, and the command you ran.
+      render: text

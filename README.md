@@ -105,6 +105,21 @@ current run. See [CLI usage](docs/cli.md) for the game input fixture.
 See [the VM subset and host substitutions](docs/formats/vm.md) for current
 limits, error reporting and `--step-limit`.
 
+## Contributing
+
+What helps most is hearing how other games do. If you own a System 3.5 game,
+try it and [open an issue](https://github.com/Plastic-time/System35-rs/issues/new/choose)
+to tell us how far it gets. Screenshots are welcome as long as they aren't
+explicit. Please don't upload game files or post download links. If you'd like
+to work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+If you find this project useful, a star helps others discover it.
+
+## Disclaimer
+
+This is an unofficial project and is not affiliated with AliceSoft or any game
+company. System 3.5 and all game titles belong to their respective owners.
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or

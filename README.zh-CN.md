@@ -86,6 +86,16 @@ cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-line
 存档保存在本次运行的内存中。游戏输入夹具见 [CLI 用法](docs/cli.md)。
 当前范围、宿主替代行为和 `--step-limit` 见 [VM 记录](docs/formats/vm.md)。
 
+## 参与贡献
+
+我们最需要的是其他作品的测试反馈。如果你手上有 System 3.5 引擎的游戏，欢迎试着运行一下，然后[提交 issue](https://github.com/Plastic-time/System35-rs/issues/new/choose)，告诉我们能运行到哪一步。可以附上截图，但请不要包含露骨内容，也不要上传游戏文件或发布下载链接。想参与开发的话，请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+如果这个项目对你有帮助，欢迎点个 Star，让更多人看到它。
+
+## 声明
+
+本项目为非官方项目，与 AliceSoft 及任何游戏公司均无关联。System 3.5 及各作品名称归各自的权利人所有。
+
 ## 许可证
 
 [Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT)，任选其一。
