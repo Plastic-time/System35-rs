@@ -349,6 +349,11 @@ fn execute(
                 }
                 Event::Draw(draw) => {
                     if trace {
+                        let raw: String = draw
+                            .bytes
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect();
                         let bytes = if draw.compact {
                             expand_message(&draw.bytes)
                         } else {
@@ -356,7 +361,7 @@ fn execute(
                         };
                         let (text, _) = encoding.decode_without_bom_handling(&bytes);
                         eprintln!(
-                            "draw\t{}\t{:08x}\twindow={}\tx={}\ty={}\t{text}",
+                            "draw\t{}\t{:08x}\twindow={}\tx={}\ty={}\t{text}\traw={raw}",
                             draw.location.page, draw.location.offset, draw.window, draw.x, draw.y
                         );
                     }
@@ -371,6 +376,14 @@ fn execute(
                         );
                     }
                     for (index, option) in vm.options().iter().enumerate() {
+                        if trace {
+                            let raw: String = option
+                                .bytes
+                                .iter()
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect();
+                            eprintln!("option\t{}\ttarget={:08x}\t{raw}", index + 1, option.target);
+                        }
                         let bytes = expand_message(&option.bytes);
                         let (text, _) = encoding.decode_without_bom_handling(&bytes);
                         writeln!(out, "[{}] {text}", index + 1)?;
@@ -433,5 +446,54 @@ mod tests {
         let values: Vec<_> = (0..5).map(|_| host.random(100)).collect();
         assert_eq!(values, [1, 14, 76, 46, 54]);
         assert_eq!(host.random(0), 1);
+    }
+
+    #[test]
+    fn random_results_and_states_match_native_signed_seed_and_wrap_cases() {
+        let cases = [
+            (0, [101, 101, 101, 101, 101, 1, 0], [2147483647; 7]),
+            (
+                1,
+                [1, 14, 76, 46, 54, 1, 3084],
+                [
+                    16807, 282475249, 1622650073, 984943658, 1144108930, 470211272, 101027544,
+                ],
+            ),
+            (
+                u32::MAX,
+                [100, 87, 25, 55, 47, 1, 62452],
+                [
+                    2147466840, 1865008398, 524833574, 1162539989, 1003374717, 1677272375,
+                    2046456103,
+                ],
+            ),
+            (
+                0x80000000,
+                [100, 87, 25, 55, 47, 1, 62452],
+                [
+                    2147466840, 1865008398, 524833574, 1162539989, 1003374717, 1677272375,
+                    2046456103,
+                ],
+            ),
+            (
+                123456789,
+                [22, 96, 83, 57, 42, 1, 16881],
+                [
+                    469049721, 2053676357, 1781357515, 1206231778, 891865166, 141988902, 553144097,
+                ],
+            ),
+            (2147483647, [101, 101, 101, 101, 101, 1, 0], [2147483647; 7]),
+        ];
+        for (seed, results, states) in cases {
+            let mut host = TextHost::new(seed, 0);
+            for (index, upper) in [100, 100, 100, 100, 100, 0, 65535].into_iter().enumerate() {
+                assert_eq!(
+                    host.random(upper),
+                    results[index],
+                    "seed={seed}, step={index}"
+                );
+                assert_eq!(host.random, states[index], "seed={seed}, step={index}");
+            }
+        }
     }
 }

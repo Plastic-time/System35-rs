@@ -778,10 +778,9 @@ impl Vm {
             b"MT" | b"MV" | b"WW" | b"WV" | b"CC" | b"CF" | b"CS" | b"J\0" | b"G\0" | b"PC"
             | b"CB" | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES"
             | b"PF\0" | b"PF\x01" | b"PF\x02" | b"PF\x03" | b"PW\0" | b"PW\x01" | b"PW\x02"
-            | b"PW\x03" | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"SS" | b"SF\0"
-            | b"SF\x01" | b"SF\x02" | b"SF\x03" | b"G\x01" | b"SP" | b"ZG" | b"ZC" | b"ZM"
-            | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02" | b"B\x03" | b"B\x04"
-            | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
+            | b"PW\x03" | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"SS" | b"G\x01" | b"SP"
+            | b"ZG" | b"ZC" | b"ZM" | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02"
+            | b"B\x03" | b"B\x04" | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
                 let mut values = [0; 16];
                 let mut count = 0;
                 let mut text = None;
