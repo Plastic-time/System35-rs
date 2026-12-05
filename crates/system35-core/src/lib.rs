@@ -11,5 +11,6 @@
 #![forbid(unsafe_code)]
 
 pub mod ald;
+pub mod image;
 pub mod sco;
 pub mod vm;
