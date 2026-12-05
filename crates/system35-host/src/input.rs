@@ -70,7 +70,7 @@ pub fn project_menu(
 
 #[derive(Clone, Copy, Default)]
 pub struct MenuState {
-    remembered: usize,
+    remembered: i32,
     previous_keys: u16,
     repeat_at: u32,
 }
@@ -85,7 +85,7 @@ pub struct MenuInput {
     pressed: bool,
     state: MenuState,
     cursor_target: Option<(i32, i32)>,
-    enter: bool,
+    enter: Option<([u16; 3], u16)>,
 }
 
 impl MenuInput {
@@ -116,14 +116,15 @@ impl MenuInput {
             pressed: false,
             state,
             cursor_target: None,
-            enter: false,
+            enter: None,
         };
         menu.point(pointer);
         if !menu.inside && row != 0 {
+            menu.selected = -1;
             let x = (2 * i64::from(rect.x) + i64::from(rect.width) - 1) / 2;
             let y = i64::from(rect.y)
                 + i64::from(row / 2)
-                + state.remembered.min(count - 1) as i64 * i64::from(row);
+                + i64::from(state.remembered.min(count as i32 - 1)) * i64::from(row);
             menu.cursor_target = Some((
                 i32::try_from(x).map_err(|_| Error::Bounds("menu cursor"))?,
                 i32::try_from(y).map_err(|_| Error::Bounds("menu cursor"))?,
@@ -155,11 +156,7 @@ impl MenuInput {
             && i64::from(x) < i64::from(self.rect.x) + i64::from(self.rect.width)
             && y >= self.rect.y
             && i64::from(y) < i64::from(self.rect.y) + i64::from(self.rect.height);
-        self.selected = if self.inside {
-            (y - self.rect.y + 1) / self.row
-        } else {
-            -1
-        };
+        self.selected = (y - self.rect.y + 1) / self.row;
     }
 
     pub fn count(&self) -> usize {
@@ -188,23 +185,40 @@ impl MenuInput {
         keys: u16,
         active: bool,
     ) -> MenuUpdate {
-        let pointer = if active {
-            pointer
-        } else {
-            [pointer[0], pointer[1], 0]
-        };
-        let keys = if active {
-            keys
-        } else {
-            self.selected = 0;
-            0
-        };
         if self.row == 0 {
             return MenuUpdate {
                 highlight: None,
                 answer: None,
             };
         }
+        // 0x4221C5 snapshots every input bit before its Enter-release loop.
+        // The helper cannot update the menu or repeat globals until it returns.
+        let pending = self.enter.take();
+        let helper_active = active || pending.is_some();
+        let (pointer, keys, confirmed) = if let Some(sample) = pending {
+            if keys & 16 != 0 && keys & 32 == 0 {
+                self.enter = Some(sample);
+                return MenuUpdate {
+                    highlight: self.highlight(),
+                    answer: None,
+                };
+            }
+            (sample.0, sample.1, true)
+        } else if active && keys & 16 != 0 {
+            if keys & 32 == 0 {
+                self.enter = Some((pointer, keys));
+                return MenuUpdate {
+                    highlight: self.highlight(),
+                    answer: None,
+                };
+            }
+            (pointer, keys, true)
+        } else if active {
+            (pointer, keys, false)
+        } else {
+            self.selected = 0;
+            ([pointer[0], pointer[1], 0], 0, false)
+        };
         let arrows = keys & 15;
         let left = pointer[2] & 16 != 0;
         let right = pointer[2] & 32 != 0 || keys & 32 != 0;
@@ -237,17 +251,19 @@ impl MenuInput {
             self.selected = next.clamp(0, self.count - 1);
             self.inside = true;
         }
-        if active {
+        if helper_active {
             self.state.previous_keys = signature;
         }
+        // The helper's word result is zero-extended before the parent's
+        // mouse-y branch can overwrite it with a raw signed quotient.
+        self.selected = i32::from(self.selected as u16);
         // The native loop recomputes mouse selection only when y changes.
         let y = i32::from(pointer[1] as i16);
         if active && self.previous_y != y {
             self.previous_y = y;
             self.point(pointer);
         }
-        let highlight = (self.inside && (0..self.count).contains(&self.selected))
-            .then_some(self.selected as usize);
+        let highlight = self.highlight();
         let mut answer = if right && !left { Some(0) } else { None };
         if self.inside {
             if left {
@@ -261,17 +277,20 @@ impl MenuInput {
                 self.pressed = false;
             }
             // 0x4221C5 waits for Enter release (Space also ends that wait).
-            if self.enter && (!enter || right) {
+            if confirmed {
                 answer = highlight.map(|n| n + 1);
             }
         } else {
             self.pressed = false;
         }
-        self.enter = enter;
         if answer.is_some() {
-            self.state.remembered = usize::from(self.selected as u16);
+            self.state.remembered = self.selected;
         }
         MenuUpdate { highlight, answer }
+    }
+
+    fn highlight(&self) -> Option<usize> {
+        (self.inside && (0..self.count).contains(&self.selected)).then_some(self.selected as usize)
     }
 }
 
@@ -287,6 +306,27 @@ mod tests {
         assert_eq!(menu.poll(0, [59, 20, 0], 0).highlight, Some(0));
         assert_eq!(menu.poll(1, [59, 20, 16], 0).answer, None);
         assert_eq!(menu.poll(2, [59, 20, 0], 0).answer, Some(1));
+    }
+
+    #[test]
+    fn cancellation_remembers_the_raw_signed_mouse_row_before_reopening() {
+        let rect = Rect::new(10, 10, 100, 61);
+        let mut menu = MenuInput::new(rect, 20, 3, [20, 50, 0]).unwrap();
+        assert_eq!(menu.poll(0, [0, (-20i16) as u16, 32], 0).answer, Some(0));
+        let next = MenuInput::with_state(rect, 20, 3, [0, 0, 0], menu.state()).unwrap();
+        assert_eq!(next.cursor_target(), Some((59, 0)));
+    }
+
+    #[test]
+    fn enter_retains_its_initial_arrow_signature_across_the_release_and_next_menu() {
+        let rect = Rect::new(10, 10, 100, 61);
+        let mut menu = MenuInput::new(rect, 20, 3, [20, 10, 0]).unwrap();
+        assert_eq!(menu.poll(0, [20, 10, 0], 8 | 16).answer, None);
+        assert_eq!(menu.poll(1, [20, 10, 0], 8).answer, Some(3));
+        let mut next =
+            MenuInput::with_state(Rect::new(10, 10, 100, 41), 20, 2, [20, 10, 0], menu.state())
+                .unwrap();
+        assert_eq!(next.poll(2, [20, 10, 0], 8).highlight, Some(1));
     }
 
     #[test]
