@@ -138,8 +138,10 @@ outline before returning the one-based option, or zero for cancellation.
 The menu's input helper `0x4221C5` has a distinct bit layout: Enter=1,
 right mouse or Space=2, Escape=4, Tab=8, left mouse=16, and an arrow-key
 marker of `0x8000`. Arrow keys move the current option; left/right jump
-to its first/last item. Direction changes act immediately, and held
-direction repeats are gated by 1500 ms. Enter waits for release before
+to its first/last item. Only this arrow-present flag is retained for the
+repeat comparison. Changing direction while holding an arrow does not
+reset the 1500 ms repeat deadline. Releasing and pressing again does.
+Enter waits for release before
 returning its confirmation bit. A left click selects after release.
 Right mouse or Space without left mouse cancels. Escape alone does not
 take the cancellation branch in this function.

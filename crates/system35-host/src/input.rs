@@ -150,7 +150,13 @@ impl MenuInput {
         let left = pointer[2] & 16 != 0;
         let right = pointer[2] & 32 != 0 || keys & 32 != 0;
         let enter = keys & 16 != 0;
-        let signature = keys | (pointer[2] << 8);
+        // 0x4221C5 stores only an arrow-present bit, not its direction.
+        let signature = if arrows != 0 { 0x8000 } else { 0 }
+            | (u16::from(enter))
+            | (u16::from(right) << 1)
+            | ((keys & 64) >> 4)
+            | ((keys & 128) >> 4)
+            | (pointer[2] & 16);
         if arrows != 0
             && (signature != self.previous_keys || now.wrapping_sub(self.repeat_at) as i32 >= 0)
         {
@@ -270,9 +276,11 @@ mod tests {
         assert_eq!(menu.poll(0, [30, 25, 0], 2).highlight, Some(1));
         assert_eq!(menu.poll(1499, [30, 25, 0], 2).highlight, Some(1));
         assert_eq!(menu.poll(1500, [30, 25, 0], 2).highlight, Some(2));
-        assert_eq!(menu.poll(1501, [30, 25, 0], 8).highlight, Some(4));
-        assert_eq!(menu.poll(1502, [30, 25, 0], 16).answer, None);
-        assert_eq!(menu.poll(1503, [30, 25, 0], 0).answer, Some(5));
+        assert_eq!(menu.poll(1501, [30, 25, 0], 8).highlight, Some(2));
+        menu.poll(1502, [30, 25, 0], 0);
+        assert_eq!(menu.poll(1503, [30, 25, 0], 8).highlight, Some(4));
+        assert_eq!(menu.poll(1504, [30, 25, 0], 16).answer, None);
+        assert_eq!(menu.poll(1505, [30, 25, 0], 0).answer, Some(5));
     }
 
     #[test]
