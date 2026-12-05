@@ -89,6 +89,7 @@ impl Host for TextHost {
 
 fn parse_input(source: &str) -> Result<InputMap> {
     let mut entries = InputMap::default();
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     for (number, line) in source.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -107,7 +108,7 @@ fn parse_input(source: &str) -> Result<InputMap> {
             .ok_or_else(invalid)?;
         let location = Location {
             page: page.parse().map_err(|_| invalid())?,
-            offset: u32::from_str_radix(offset.strip_prefix("0x").unwrap_or(offset), 16)
+            offset: u32::from_str_radix(offset.strip_prefix("0x").ok_or_else(invalid)?, 16)
                 .map_err(|_| invalid())?,
         };
         let value = fields.next().ok_or_else(invalid)?;
@@ -144,8 +145,8 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut trace = false;
     let mut seed = 1;
     let mut baseline = 0;
-    let mut display = [640, 480, 32];
-    let mut input = InputMap::default();
+    let mut display = None;
+    let mut input = None;
     let mut choices = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
@@ -155,7 +156,12 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         }
         if option == "--input" {
             let path = args.next().ok_or("--input requires a file")?;
-            input = parse_input(&fs::read_to_string(path)?)?;
+            if input
+                .replace(parse_input(&fs::read_to_string(path)?)?)
+                .is_some()
+            {
+                return Err("repeated --input".into());
+            }
             continue;
         }
         let value = args
@@ -169,11 +175,14 @@ pub fn run(args: &[OsString]) -> Result<u8> {
                     .map(str::parse::<u16>)
                     .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(|_| "--desktop requires positive W,H,BPP words")?;
-                display = values
+                let values: [u16; 3] = values
                     .try_into()
                     .map_err(|_| "--desktop requires W,H,BPP")?;
-                if display.contains(&0) {
+                if values.contains(&0) {
                     return Err("--desktop requires positive W,H,BPP words".into());
+                }
+                if display.replace(values).is_some() {
+                    return Err("repeated --desktop".into());
                 }
             }
             Some("--encoding") => {
@@ -246,8 +255,10 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut archives = crate::input::open_set(&inputs)?;
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
-    host.display = display;
-    host.input = input;
+    if let Some(display) = display {
+        host.display = display;
+    }
+    host.input = input.unwrap_or_default();
     let mut out = BufWriter::new(io::stdout().lock());
     let result = execute(
         &mut archives,

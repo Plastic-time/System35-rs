@@ -176,6 +176,12 @@ fn desktop_answer_is_portable_and_can_reproduce_a_recorded_environment() {
     for value in ["0,480,32", "640,480", "640,480,32,1", "a,480,32"] {
         assert!(!run(&fixture.0, &["--desktop", value]).status.success());
     }
+    let output = run(
+        &fixture.0,
+        &["--desktop", "800,600,32", "--desktop", "640,480,8"],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("repeated --desktop"));
 }
 
 #[test]
@@ -196,17 +202,41 @@ fn pointer_input_is_supplied_by_the_caller_and_reused_on_a_second_visit() {
     let output = run(&fixture.0, &[]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("host unavailable: pointer input"));
+    fs::write(&input, "\u{feff}0:0x20 17,23,32\r\n").unwrap();
+    let output = run(
+        &fixture.0,
+        &["--input", input.to_str().unwrap(), "--max-lines", "3"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "１７\n２３\n３２\n".as_bytes());
+    let output = run(
+        &fixture.0,
+        &[
+            "--input",
+            input.to_str().unwrap(),
+            "--input",
+            input.to_str().unwrap(),
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("repeated --input"));
     for source in [
         "0:0x20 1,2",
         "0:bad 1,2,3",
+        "0:20 1,2,3",
         "0:0x20 1,2,3\n0:0x20 4,5,6",
         "0:0x20 1,2,3 trailing",
     ] {
         fs::write(&input, source).unwrap();
+        // A file that parses would run with no lines and succeed.
         assert!(
-            !run(&fixture.0, &["--input", input.to_str().unwrap()])
-                .status
-                .success()
+            !run(
+                &fixture.0,
+                &["--input", input.to_str().unwrap(), "--max-lines", "0"]
+            )
+            .status
+            .success(),
+            "{source:?}"
         );
     }
 }
