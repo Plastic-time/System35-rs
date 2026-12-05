@@ -17,7 +17,7 @@ struct InputMap {
     timers: Vec<(Location, u16)>,
 }
 
-struct TextHost {
+pub(super) struct TextHost {
     ticks: u32,
     random: u32,
     seed: u32,
@@ -27,7 +27,7 @@ struct TextHost {
 }
 
 impl TextHost {
-    fn new(seed: u32, baseline: u32) -> Self {
+    pub(super) fn new(seed: u32, baseline: u32) -> Self {
         Self {
             ticks: baseline,
             random: seed,
@@ -36,6 +36,11 @@ impl TextHost {
             display: [640, 480, 32],
             input: InputMap::default(),
         }
+    }
+
+    pub(super) fn load_input(&mut self, path: &std::ffi::OsStr) -> Result<()> {
+        self.input = parse_input(&fs::read_to_string(path)?)?;
+        Ok(())
     }
 }
 
@@ -226,33 +231,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
             _ => return Err(format!("unknown run option {}", option.to_string_lossy()).into()),
         }
     }
-    let mut inputs = Vec::new();
-    for entry in fs::read_dir(Path::new(directory))? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file()
-            || !path
-                .extension()
-                .is_some_and(|value| value.eq_ignore_ascii_case("ald"))
-        {
-            continue;
-        }
-        let Some(stem) = path.file_stem() else {
-            continue;
-        };
-        let bytes = stem.as_encoded_bytes();
-        if bytes.len() >= 2
-            && bytes[bytes.len() - 2].eq_ignore_ascii_case(&b'S')
-            && bytes[bytes.len() - 1].is_ascii_alphabetic()
-        {
-            inputs.push(path.into_os_string());
-        }
-    }
-    if inputs.is_empty() {
-        return Err("no scenario ALD volumes found in the data directory".into());
-    }
-    inputs.sort();
-    let mut archives = crate::input::open_set(&inputs)?;
+    let mut archives = crate::input::game_set(Path::new(directory), b'S')?;
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
     if let Some(display) = display {

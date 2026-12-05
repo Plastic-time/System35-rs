@@ -10,6 +10,7 @@ use encoding_rs::SHIFT_JIS;
 
 mod extract;
 mod input;
+mod render;
 mod runner;
 mod scenario;
 
@@ -23,6 +24,10 @@ usage: system35 ald list <file.ald>...
        system35 run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]
                     [--seed N] [--clock-baseline N] [--step-limit N] [--encoding <code-page>]
                     [--desktop W,H,BPP] [--input <file>]
+       system35 render <game-data-dir> --at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT]
+                       --out <file.png> [--input <file>] [--choices 1,2,1] [--font <face>]
+                       [--highlight N]
+                       [--seed N] [--clock-baseline N] [--step-limit N]
 
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
@@ -45,6 +50,7 @@ fn main() -> ExitCode {
     }
     let result = match args.as_slice() {
         [command, inputs @ ..] if command == "run" => runner::run(inputs),
+        [command, inputs @ ..] if command == "render" => render::run(inputs),
         [group, command, inputs @ ..]
             if group == "ald" && command == "list" && !inputs.is_empty() =>
         {

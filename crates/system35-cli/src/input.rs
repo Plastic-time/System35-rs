@@ -69,3 +69,41 @@ fn display_prefix(prefix: &[u8]) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|_| prefix.escape_ascii().to_string())
 }
+
+pub fn game_set(directory: &Path, resource: u8) -> crate::Result<ArchiveSet<File>> {
+    let mut inputs = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file()
+            || !path
+                .extension()
+                .is_some_and(|value| value.eq_ignore_ascii_case("ald"))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem() else {
+            continue;
+        };
+        let bytes = stem.as_encoded_bytes();
+        if bytes.len() >= 2
+            && bytes[bytes.len() - 2].eq_ignore_ascii_case(&resource)
+            && bytes[bytes.len() - 1].is_ascii_alphabetic()
+        {
+            inputs.push(path.into_os_string());
+        }
+    }
+    if inputs.is_empty() {
+        return Err(format!(
+            "no {} ALD volumes found in the data directory",
+            if resource == b'S' {
+                "scenario"
+            } else {
+                "graphics"
+            }
+        )
+        .into());
+    }
+    inputs.sort();
+    open_set(&inputs)
+}
