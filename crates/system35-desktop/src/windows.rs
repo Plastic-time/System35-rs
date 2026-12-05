@@ -38,12 +38,14 @@ const WM_MOUSELEAVE: u32 = 0x02a3;
 
 /// The same wrapping millisecond tick used by the runtime's clock and seed.
 pub fn ticks() -> u32 {
+    // SAFETY: GetTickCount has no pointer arguments or ownership requirements.
     unsafe { GetTickCount() }
 }
 
 fn last_error(operation: &'static str) -> Error {
     Error::Win32 {
         operation,
+        // SAFETY: GetLastError reads only this thread's Win32 error state.
         code: unsafe { GetLastError() },
     }
 }
@@ -79,6 +81,7 @@ fn prepare_thread() -> Result<(), Error> {
                 let (opened_name, desktop) = DESKTOP
                     .get_or_init(|| {
                         let encoded = wide(name);
+                        // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
                         let handle = unsafe { OpenDesktopW(encoded.as_ptr(), 0, 0, 0x01ff) };
                         if handle.is_null() {
                             Err(last_error("OpenDesktopW"))
@@ -92,10 +95,12 @@ fn prepare_thread() -> Result<(), Error> {
                     return Err(Error::TestDesktop);
                 }
                 check(
+                    // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
                     unsafe { SetThreadDesktop(*desktop as *mut c_void) },
                     "SetThreadDesktop",
                 )?;
             }
+            // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
             check(unsafe { ImmDisableIME(0) }, "ImmDisableIME")?;
             if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) }.is_null() {
                 return Err(last_error("SetThreadDpiAwarenessContext"));
@@ -170,6 +175,7 @@ impl Buffer {
             ..BITMAPINFO::default()
         };
         // The dimensions have been bounded before any GDI allocation.
+        // SAFETY: Dimensions are bounded before allocation. Handles created here are released on failure; the selected bitmap and its writable DIB storage remain owned by Buffer until Drop.
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             if dc.is_null() {
@@ -200,9 +206,18 @@ impl Buffer {
     }
 
     fn write(&mut self, frame: &Frame) -> Result<(), Error> {
+        if (frame.width, frame.height) != self.size
+            || u64::from(frame.width) * u64::from(frame.height) != frame.indices.len() as u64
+        {
+            return Err(Error::FrameDimensions);
+        }
         // Flush earlier BitBlt reads before writing the DIB's shared memory.
+        // SAFETY: GdiFlush completes prior GDI reads of this exclusively owned DIB before Rust writes to its storage.
         check(unsafe { GdiFlush() }, "GdiFlush")?;
         let bytes = frame.indices.len() * 4;
+        // SAFETY: new allocated exactly size.width*size.height*4 writable bytes.
+        // The checks above bind this length to that allocation. This exclusive
+        // borrow and GdiFlush exclude concurrent Rust writes and GDI reads.
         let pixels = unsafe { std::slice::from_raw_parts_mut(self.pixels, bytes) };
         for (pixel, &index) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&frame.indices) {
             let [r, g, b] = frame.palette[index as usize];
@@ -214,6 +229,7 @@ impl Buffer {
 
 impl Drop for Buffer {
     fn drop(&mut self) {
+        // SAFETY: Buffer exclusively owns these GDI handles. Restore the previous bitmap before deleting the owned bitmap and memory DC.
         unsafe {
             SelectObject(self.dc, self.previous);
             DeleteObject(self.bitmap);
@@ -285,6 +301,7 @@ impl Events {
             // not move the system cursor. Only device input needs native leave
             // tracking against that cursor.
             let mut source = INPUT_MESSAGE_SOURCE::default();
+            // SAFETY: The HWND is live on this GUI thread; source and tracking structures are initialized, have their correct sizes, and are not retained by these synchronous calls.
             if unsafe { GetCurrentInputMessageSource(&mut source) } == 0
                 || source.deviceType == IMDT_UNAVAILABLE
             {
@@ -297,6 +314,7 @@ impl Events {
                 dwHoverTime: 0,
             };
             self.tracking_leave
+                // SAFETY: The HWND is live on this GUI thread; source and tracking structures are initialized, have their correct sizes, and are not retained by these synchronous calls.
                 .set(unsafe { TrackMouseEvent(&mut track) } != 0);
         }
     }
@@ -319,6 +337,7 @@ impl Window {
         let events = Box::<Events>::default();
         // Events remains at this address through WM_NCDESTROY, even if Window
         // moves. The !Send marker keeps all native calls on the GUI thread.
+        // SAFETY: The boxed Events stays at a stable address through CreateWindowExW and every callback. Creation failure destroys its HWND before the box is dropped; success transfers the box to Window until WM_NCDESTROY.
         unsafe {
             let instance = GetModuleHandleW(null());
             if instance.is_null() {
@@ -359,6 +378,7 @@ impl Window {
             _thread: PhantomData,
         };
         resize_centered(window.handle()?, INITIAL_SIZE)?;
+        // SAFETY: The boxed Events stays at a stable address through CreateWindowExW and every callback. Creation failure destroys its HWND before the box is dropped; success transfers the box to Window until WM_NCDESTROY.
         unsafe {
             ShowWindow(window.handle()?, SW_SHOW);
             UpdateWindow(window.handle()?);
@@ -408,6 +428,7 @@ impl Window {
         }
         // The callback borrows the finished buffer only after the write ends.
         check(
+            // SAFETY: The HWND is live on its creating thread. The buffer borrow has ended before invalidation can dispatch paint, and WM_PAINT borrows the completed buffer.
             unsafe { InvalidateRect(handle, null(), 0) },
             "InvalidateRect",
         )?;
@@ -419,6 +440,7 @@ impl Window {
     pub fn pump(&self) -> Result<Pump, Error> {
         let mut message = MSG::default();
         let mut wait_exit = false;
+        // SAFETY: MSG is writable for the synchronous peek. Dispatch may enter only our live window callback; Window retains its Events storage throughout this call.
         unsafe {
             while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 wait_exit |= message.wParam == 16;
@@ -496,6 +518,7 @@ impl Window {
         let mut point = self.events.position.get();
         if !self.events.inside.get() && !self.events.handle.get().is_null() {
             let mut cursor = POINT::default();
+            // SAFETY: The live HWND and writable stack POINT are valid for both synchronous coordinate queries; neither call retains the pointer.
             unsafe {
                 if GetCursorPos(&mut cursor) != 0
                     && ScreenToClient(self.events.handle.get(), &mut cursor) != 0
@@ -583,6 +606,7 @@ impl Window {
         }
         let caption = wide(&format!("{title} - System 3.5"));
         check(
+            // SAFETY: The live HWND receives a NUL-terminated UTF-16 buffer which remains alive through the synchronous call.
             unsafe { SetWindowTextW(handle, caption.as_ptr()) },
             "SetWindowTextW",
         )
@@ -602,6 +626,7 @@ impl Window {
         caption[..title.len()].copy_from_slice(title);
         caption[title.len()..title.len() + suffix.len()].copy_from_slice(suffix);
         check(
+            // SAFETY: The bounded caption array includes a terminator and stays alive through the synchronous ANSI call on the live HWND.
             unsafe { SetWindowTextA(handle, caption.as_ptr()) },
             "SetWindowTextA",
         )
@@ -609,6 +634,7 @@ impl Window {
 
     /// The three low words returned by ZZ3: desktop width, height and depth.
     pub fn desktop(&self) -> [u16; 3] {
+        // SAFETY: RECT is writable and the desktop HWND is system-owned. Each successfully acquired DC is released before returning.
         unsafe {
             let desktop = GetDesktopWindow();
             let mut rect = RECT::default();
@@ -629,6 +655,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         let handle = self.events.handle.get();
+        // SAFETY: DestroyWindow runs on the creating thread. Only success (or an already closed HWND) permits freeing Events. Failure deliberately retains ManuallyDrop storage so GWLP_USERDATA never dangles.
         unsafe {
             if handle.is_null() || DestroyWindow(handle) != 0 {
                 ManuallyDrop::drop(&mut self.events);
@@ -640,6 +667,7 @@ impl Drop for Window {
 }
 
 fn resize_centered(handle: HWND, size: (u32, u32)) -> Result<(), Error> {
+    // SAFETY: The caller retains the HWND on this GUI thread; all rectangle/point arguments are writable stack values. No buffer borrow is held during reentrant window messages.
     unsafe {
         let mut desktop = RECT::default();
         check(
@@ -667,6 +695,7 @@ fn resize_centered(handle: HWND, size: (u32, u32)) -> Result<(), Error> {
 
 unsafe fn paint(handle: HWND, events: &Events) -> Result<(), Error> {
     let mut paint = PAINTSTRUCT::default();
+    // SAFETY: The callback supplies a live HWND and Events. BeginPaint/EndPaint are paired even on failure; Buffer owns the selected source DC and bitmap for the entire synchronous blit.
     unsafe {
         let dc = BeginPaint(handle, &mut paint);
         let result = if dc.is_null() {
@@ -708,6 +737,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // SAFETY: WM_NCCREATE receives the Box<Events> pointer supplied to CreateWindowExW. GWLP_USERDATA remains valid until WM_NCDESTROY clears it. Window frees the box only after successful destruction; a failed DestroyWindow deliberately leaks it. Events is used only on this GUI thread.
     unsafe {
         if message == WM_NCCREATE {
             let create = &*(lparam as *const CREATESTRUCTW);

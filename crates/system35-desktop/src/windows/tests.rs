@@ -38,6 +38,19 @@ fn window_reports_wparam_sixteen_only_for_removed_messages() {
     });
 }
 
+#[test]
+fn window_buffer_rejects_mismatched_frames_before_borrowing_dib_memory() {
+    on_hidden_desktop(|| {
+        prepare_thread().unwrap();
+        let mut buffer = Buffer::new((4, 4)).unwrap();
+        assert_eq!(buffer.write(&frame(1, 1)), Err(Error::FrameDimensions));
+        let mut short = frame(4, 4);
+        short.indices.truncate(3);
+        assert_eq!(buffer.write(&short), Err(Error::FrameDimensions));
+        buffer.write(&frame(4, 4)).unwrap();
+    });
+}
+
 fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
     if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP: window tests require an isolated desktop (SYSTEM35_TEST_DESKTOP)");
@@ -55,6 +68,7 @@ fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
 
 fn send(window: &Window, message: u32, value: usize, point: (i16, i16)) {
     let packed = u32::from(point.0 as u16) | u32::from(point.1 as u16) << 16;
+    // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
     unsafe { SendMessageW(window.handle().unwrap(), message, value, packed as isize) };
 }
 
@@ -64,6 +78,7 @@ fn activate(window: &Window) {
 
 fn client_size(window: &Window) -> (u32, u32) {
     let mut rect = RECT::default();
+    // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
     unsafe { assert_ne!(GetClientRect(window.handle().unwrap(), &mut rect), 0) };
     (rect.right as u32, rect.bottom as u32)
 }
@@ -71,6 +86,7 @@ fn client_size(window: &Window) -> (u32, u32) {
 fn resize(window: &Window, size: (u32, u32)) {
     let mut client = RECT::default();
     let mut outer = RECT::default();
+    // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
     unsafe {
         let handle = window.handle().unwrap();
         assert_ne!(GetClientRect(handle, &mut client), 0);
@@ -91,6 +107,7 @@ fn resize(window: &Window, size: (u32, u32)) {
 
 fn title(window: &Window) -> String {
     let mut text = [0u16; 256];
+    // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
     let length = unsafe {
         GetWindowTextW(
             window.handle().unwrap(),
@@ -111,6 +128,7 @@ fn frame(width: u32, height: u32) -> Frame {
 }
 
 fn pixel(window: &Window, x: i32, y: i32) -> [u8; 3] {
+    // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
     unsafe {
         let handle = window.handle().unwrap();
         let dc = GetDC(handle);
@@ -130,12 +148,14 @@ fn window_geometry_title_close_and_thread_reuse() {
             assert_eq!(client_size(&window), INITIAL_SIZE);
             assert_eq!(title(&window), "System 3.5");
             let handle = window.handle().unwrap();
+            // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
             unsafe {
                 assert!(ImmGetContext(handle).is_null());
                 assert_eq!(GetWindowLongW(handle, GWL_STYLE) as u32 & STYLE, STYLE);
                 assert_eq!(GetClassLongPtrW(handle, GCL_STYLE) as u32, CLASS_STYLE);
             }
             let mut class = [0u16; 64];
+            // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
             let length = unsafe { GetClassNameW(handle, class.as_mut_ptr(), class.len() as i32) };
             assert_eq!(
                 String::from_utf16(&class[..length as usize]).unwrap(),
@@ -144,6 +164,7 @@ fn window_geometry_title_close_and_thread_reuse() {
             let desktop = window.desktop();
             assert!(desktop[0] >= 640 && desktop[1] >= 400 && desktop[2] >= 8);
             let mut origin = POINT::default();
+            // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
             unsafe { assert_ne!(ClientToScreen(handle, &mut origin), 0) };
             assert!((origin.x - (i32::from(desktop[0]) - 640) / 2).abs() <= 7);
             assert_eq!(origin.y, (i32::from(desktop[1]) - 400) / 2);
@@ -156,6 +177,7 @@ fn window_geometry_title_close_and_thread_reuse() {
             let mut ansi = [0u8; 256];
             let mut round_trip = [0u8; 256];
             let mut unicode = [0u16; 256];
+            // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
             unsafe {
                 let length = MultiByteToWideChar(
                     CP_ACP,
@@ -198,6 +220,7 @@ fn window_geometry_title_close_and_thread_reuse() {
             window.set_title_bytes(&[b'x'; 242]).unwrap();
             assert_eq!(title(&window).len(), 255);
             assert!(window.pump().unwrap().open);
+            // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
             unsafe { assert_ne!(PostMessageW(handle, WM_CLOSE, 0, 0), 0) };
             assert!(!window.pump().unwrap().open);
             assert!(!window.active());
@@ -229,6 +252,7 @@ fn window_pixels_palette_repaint_and_resize() {
             assert_eq!(pixel(&window, x, y), image.palette[index as usize]);
         }
         let handle = window.handle().unwrap();
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         unsafe {
             let dc = GetDC(handle);
             let rect = RECT {
@@ -281,6 +305,7 @@ fn window_pointer_capture_and_focus() {
         assert_eq!(window.menu_pointer(), [33, 21, 0]);
         send(&window, WM_LBUTTONDOWN, 0, (66, 63));
         assert_eq!(window.pointer(), [33, 21, 16]);
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         assert_eq!(unsafe { GetCapture() }, window.handle().unwrap());
         send(&window, WM_MOUSEMOVE, 0, (-2, 10));
         assert_eq!(window.pointer(), [33, 21, 0]);
@@ -293,12 +318,14 @@ fn window_pointer_capture_and_focus() {
         assert_eq!(window.pointer(), [33, 21, 48]);
         send(&window, WM_LBUTTONUP, 0, (66, 63));
         assert_eq!(window.pointer(), [33, 21, 32]);
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         assert_eq!(unsafe { GetCapture() }, window.handle().unwrap());
         send(&window, WM_RBUTTONUP, 0, (66, 63));
         assert!(unsafe { GetCapture() }.is_null());
         send(&window, WM_LBUTTONDOWN, 0, (66, 63));
         send(&window, WM_CANCELMODE, 0, (0, 0));
         assert_eq!(window.key(6), 0);
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         assert!(unsafe { GetCapture() }.is_null());
         send(&window, WM_RBUTTONDOWN, 0, (66, 63));
         send(&window, WM_CAPTURECHANGED, 0, (0, 0));
@@ -310,6 +337,7 @@ fn window_pointer_capture_and_focus() {
         assert_eq!(window.pointer()[2], 0);
         assert_eq!(window.pointer_sample(), None);
         assert_eq!(window.key(6), 0);
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         assert!(unsafe { GetCapture() }.is_null());
         activate(&window);
         unsafe {
@@ -319,6 +347,7 @@ fn window_pointer_capture_and_focus() {
         }
         assert!(window.pump().unwrap().open);
         assert_eq!(window.pointer_sample(), Some([33, 21, 0]));
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         unsafe {
             assert_ne!(
                 PostMessageW(window.handle().unwrap(), WM_LBUTTONDOWN, 0, 66 | 63 << 16),
@@ -379,6 +408,7 @@ fn window_keyboard_modes_use_local_messages() {
 #[test]
 fn window_replaces_and_releases_gdi_buffers() {
     on_hidden_desktop(|| {
+        // SAFETY: this serialized test owns the live HWND on its GUI thread. Stack buffers match their supplied capacities; synchronous queries retain no pointers, and acquired DCs are released in this scope.
         let count = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
         {
             let window = Window::new().unwrap();
