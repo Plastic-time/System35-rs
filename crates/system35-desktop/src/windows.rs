@@ -455,6 +455,33 @@ impl Window {
         self.events.client.get()
     }
 
+    pub fn cursor_position(&self) -> Result<(i32, i32), Error> {
+        let handle = self.handle()?;
+        let mut point = POINT::default();
+        // SAFETY: handle belongs to this live Window; point is writable and
+        // both synchronous calls retain no reference to it.
+        unsafe {
+            check(GetCursorPos(&mut point), "GetCursorPos")?;
+            check(ScreenToClient(handle, &mut point), "ScreenToClient")?;
+        }
+        Ok((point.x, point.y))
+    }
+
+    /// A non-input desktop may reject SetCursorPos. Retain that native no-op.
+    pub fn set_cursor_position(&self, point: (i32, i32)) -> Result<bool, Error> {
+        let handle = self.handle()?;
+        let mut point = POINT {
+            x: point.0,
+            y: point.1,
+        };
+        // SAFETY: the HWND is live on this thread; point is a stack value.
+        // SetCursorPos receives screen coordinates and retains no pointers.
+        unsafe {
+            check(ClientToScreen(handle, &mut point), "ClientToScreen")?;
+            Ok(SetCursorPos(point.x, point.y) != 0)
+        }
+    }
+
     /// None means IM must retain its existing coordinates and result word.
     pub fn pointer_sample(&self) -> Option<[u16; 3]> {
         if !self.active() {

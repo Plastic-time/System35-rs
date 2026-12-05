@@ -78,6 +78,13 @@ mod unsupported {
             (0, 0)
         }
 
+        pub fn cursor_position(&self) -> Result<(i32, i32), Error> {
+            Err(Error::WindowsOnly)
+        }
+        pub fn set_cursor_position(&self, _: (i32, i32)) -> Result<bool, Error> {
+            Err(Error::WindowsOnly)
+        }
+
         pub fn pointer_sample(&self) -> Option<[u16; 3]> {
             None
         }

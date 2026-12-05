@@ -12,7 +12,7 @@ use system35_core::vm::{
     PointerSample, TextDraw, Vm,
 };
 use system35_desktop::Window;
-use system35_host::input::{KeyRepeat, MenuInput, project_menu};
+use system35_host::input::{KeyRepeat, MenuInput, MenuState, project_menu};
 use system35_host::timing::AnimationHost;
 use system35_host::{Error, Frame, Rect, Scene};
 
@@ -161,6 +161,7 @@ struct PlayHost {
     title: bool,
     title_reached: bool,
     menu: Option<MenuInput>,
+    menu_state: MenuState,
     highlighted: Option<usize>,
     trace: bool,
     location: Location,
@@ -219,9 +220,6 @@ impl PlayHost {
         if !self.pump()? {
             return Err(ErrorKind::HostUnavailable("window closed"));
         }
-        if !self.window.active() {
-            return Ok(None);
-        }
         let (rect, row) = self.scene.menu_geometry();
         let viewport = self.scene.viewport();
         let count = self
@@ -249,7 +247,8 @@ impl PlayHost {
             .menu
             .as_mut()
             .ok_or(ErrorKind::Bounds("desktop menu"))?
-            .poll(self.clock.ticks(), pointer, keys);
+            .poll_active(self.clock.ticks(), pointer, keys, self.window.active());
+        self.menu_state = self.menu.as_ref().unwrap().state();
         if update.highlight != self.highlighted {
             let result = self.scene.set_highlight(self.highlighted, update.highlight);
             self.effect(result)?;
@@ -348,8 +347,29 @@ impl Host for PlayHost {
             (viewport.width, viewport.height),
         );
         let (rect, row) = self.effect(result)?;
-        let result = MenuInput::new(rect, row, options.len(), self.window.menu_client_pointer());
-        self.menu = Some(self.effect(result)?);
+        let result = MenuInput::with_state(
+            rect,
+            row,
+            options.len(),
+            self.window.menu_client_pointer(),
+            self.menu_state,
+        );
+        let menu = self.effect(result)?;
+        if let Some(target) = menu.cursor_target() {
+            let start = self.window.cursor_position().map_err(platform);
+            let start = self.effect(start)?;
+            let mut motion =
+                system35_host::timing::CursorMotion::new(start, target, 16, self.clock.ticks());
+            while !motion.finished() {
+                if let Some(point) = motion.poll(self.clock.ticks()) {
+                    let result = self.window.set_cursor_position(point).map_err(platform);
+                    self.effect(result)?;
+                } else {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        self.menu = Some(menu);
         self.highlighted = None;
         self.choose()?;
         self.present()
@@ -585,6 +605,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         title: at == Some(At::Title),
         title_reached: false,
         menu: None,
+        menu_state: MenuState::default(),
         highlighted: None,
         trace,
         location: Location { page: 0, offset: 0 },

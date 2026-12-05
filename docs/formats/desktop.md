@@ -139,12 +139,30 @@ The menu's input helper `0x4221C5` has a distinct bit layout: Enter=1,
 right mouse or Space=2, Escape=4, Tab=8, left mouse=16, and an arrow-key
 marker of `0x8000`. Arrow keys move the current option; left/right jump
 to its first/last item. Only this arrow-present flag is retained for the
-repeat comparison. Changing direction while holding an arrow does not
+repeat comparison. Both repeat globals (`0x4383B4`, `0x4383B0`) survive
+menu changes. The deadline comparison is unsigned. Any held arrow marks
+the pointer state inside, even before its next repeat is due.
+Changing direction while holding an arrow does not
 reset the 1500 ms repeat deadline. Releasing and pressing again does.
 Enter waits for release before
 returning its confirmation bit. A left click selects after release.
 Right mouse or Space without left mouse cancels. Escape alone does not
 take the cancellation branch in this function.
+
+**Observed:** inactivity makes `0x4221C5` return zero. The current row
+becomes option one while the previous inside state is retained. Refocusing
+without moving the mouse can therefore confirm option one.
+
+**Observed:** menu exit at `0x4228C2` remembers the current row in
+`0x4383B8`. If a new menu opens with the cursor outside, `0x4224A6`
+targets the centre of that row, clamped to the final option. The enabled
+flag `0x4383AC` starts at one. `0x422C41` calls SetCursorPos at each of
+16 interpolation steps, advancing once per GetTickCount change, then
+sets the exact target. Signed division truncates each coordinate delta.
+Hidden desktops can reject SetCursorPos; that remains a no-op rather
+than a synthetic successful pointer movement. The computed path has
+synthetic-clock coverage. Registry and application-menu changes to the
+enabled flag and step count remain incomplete.
 
 ## Platform boundaries
 
@@ -164,6 +182,8 @@ on the GUI thread and detached from the game window.
 
 **Incomplete:** fullscreen and alternate window modes; the native menu
 bar and settings dialogs; the original icon and custom cursors; palette
+devices; the application-menu skip flag at `0x438324` (affecting A and
+IK0, toggled at `0x411252`);
 devices; other runtime builds; and physical-device input on a visible
 desktop or at a DPI other than 96. Matching synthetic window messages
 does not establish those paths.

@@ -2,6 +2,51 @@
 
 use crate::{Error, Frame, Rect};
 
+/// Cursor helper 0x422C41: one interpolation step per tick *change*.
+/// Missed tick values do not cause catch-up steps; the final target is exact.
+pub struct CursorMotion {
+    start: (i32, i32),
+    target: (i32, i32),
+    steps: u16,
+    index: u32,
+    previous_tick: u32,
+}
+impl CursorMotion {
+    pub fn new(start: (i32, i32), target: (i32, i32), steps: u16, now: u32) -> Self {
+        Self {
+            start,
+            target,
+            steps,
+            index: 0,
+            previous_tick: now,
+        }
+    }
+    pub fn finished(&self) -> bool {
+        self.index > u32::from(self.steps)
+    }
+    pub fn poll(&mut self, now: u32) -> Option<(i32, i32)> {
+        if self.finished() || self.index != 0 && now == self.previous_tick {
+            return None;
+        }
+        self.previous_tick = now;
+        let point = if self.index == u32::from(self.steps) {
+            self.target
+        } else {
+            let coordinate = |start, target| {
+                (i64::from(start)
+                    + (i64::from(target) - i64::from(start)) * i64::from(self.index)
+                        / i64::from(self.steps)) as i32
+            };
+            (
+                coordinate(self.start.0, self.target.0),
+                coordinate(self.start.1, self.target.1),
+            )
+        };
+        self.index += 1;
+        Some(point)
+    }
+}
+
 /// Clock, input and presentation services for an animated drawing command.
 pub trait AnimationHost {
     fn ticks(&self) -> u32;
@@ -198,6 +243,24 @@ pub const fn wait_ms(units: u16) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_steps_follow_tick_changes_truncate_signed_deltas_and_finish_exactly() {
+        let mut motion = CursorMotion::new((10, 20), (0, 30), 4, u32::MAX);
+        assert_eq!(motion.poll(u32::MAX), Some((10, 20)));
+        assert_eq!(motion.poll(u32::MAX), None);
+        assert_eq!(motion.poll(0), Some((8, 22)));
+        assert_eq!(motion.poll(50), Some((5, 25)));
+        assert_eq!(motion.poll(50), None);
+        assert_eq!(motion.poll(51), Some((3, 27)));
+        assert_eq!(motion.poll(52), Some((0, 30)));
+        assert!(motion.finished());
+        assert_eq!(motion.poll(53), None);
+        assert_eq!(
+            CursorMotion::new((0, 0), (9, 8), 0, 0).poll(0),
+            Some((9, 8))
+        );
+    }
     use crate::Scene;
     use system35_core::sco::{ExecutablePage, InstructionKind, Opcode};
     use system35_core::vm::GraphicResult;
