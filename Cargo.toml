@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/system35-core", "crates/system35-cli", "crates/system35-host"]
+members = ["crates/system35-core", "crates/system35-cli", "crates/system35-host", "crates/system35-desktop"]
 resolver = "3"
 
 [workspace.package]

@@ -213,6 +213,14 @@ name = "system35-core"
 version = "0.1.0"
 
 [[package]]
+name = "system35-desktop"
+version = "0.1.0"
+dependencies = [
+ "system35-host",
+ "windows-sys",
+]
+
+[[package]]
 name = "system35-host"
 version = "0.1.0"
 dependencies = [

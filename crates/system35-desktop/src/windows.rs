@@ -1,0 +1,735 @@
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::c_void;
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
+use std::ptr::{null, null_mut};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use system35_host::{Frame, MAX_PIXELS, MAX_SIDE};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{OpenDesktopW, SetThreadDesktop};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext};
+use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContext, ImmDisableIME};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows_sys::Win32::UI::Input::{
+    GetCurrentInputMessageSource, IMDT_UNAVAILABLE, INPUT_MESSAGE_SOURCE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::w;
+
+use super::Error;
+
+const STYLE: u32 = WS_OVERLAPPEDWINDOW;
+const CLASS_STYLE: u32 = CS_HREDRAW | CS_VREDRAW | CS_BYTEALIGNWINDOW;
+const INITIAL_SIZE: (u32, u32) = (640, 400);
+const WM_MOUSELEAVE: u32 = 0x02a3;
+
+/// The same wrapping millisecond tick used by the runtime's clock and seed.
+pub fn ticks() -> u32 {
+    unsafe { GetTickCount() }
+}
+
+fn last_error(operation: &'static str) -> Error {
+    Error::Win32 {
+        operation,
+        code: unsafe { GetLastError() },
+    }
+}
+
+fn check(value: i32, operation: &'static str) -> Result<(), Error> {
+    if value == 0 {
+        Err(last_error(operation))
+    } else {
+        Ok(())
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn prepare_thread() -> Result<(), Error> {
+    thread_local! {
+        static READY: OnceCell<Result<(), Error>> = const { OnceCell::new() };
+    }
+    READY.with(|ready| {
+        *ready.get_or_init(|| {
+            if let Some(name) = std::env::var_os("SYSTEM35_TEST_DESKTOP") {
+                let name = name.to_str().ok_or(Error::TestDesktop)?;
+                if name.is_empty()
+                    || name.eq_ignore_ascii_case("Default")
+                    || name.len() > 96
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                {
+                    return Err(Error::TestDesktop);
+                }
+                // Keep one shared handle alive. Closing the desktop currently
+                // assigned to a GUI thread is not permitted by Win32.
+                static DESKTOP: OnceLock<Result<(String, usize), Error>> = OnceLock::new();
+                let (opened_name, desktop) = DESKTOP
+                    .get_or_init(|| {
+                        let encoded = wide(name);
+                        let handle = unsafe { OpenDesktopW(encoded.as_ptr(), 0, 0, 0x01ff) };
+                        if handle.is_null() {
+                            Err(last_error("OpenDesktopW"))
+                        } else {
+                            Ok((name.to_owned(), handle as usize))
+                        }
+                    })
+                    .as_ref()
+                    .map_err(|error| *error)?;
+                if opened_name != name {
+                    return Err(Error::TestDesktop);
+                }
+                check(
+                    unsafe { SetThreadDesktop(*desktop as *mut c_void) },
+                    "SetThreadDesktop",
+                )?;
+            }
+            check(unsafe { ImmDisableIME(0) }, "ImmDisableIME")?;
+            if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) }.is_null() {
+                return Err(last_error("SetThreadDpiAwarenessContext"));
+            }
+            Ok(())
+        })
+    })
+}
+
+struct Buffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+    size: (u32, u32),
+}
+
+impl Buffer {
+    fn new(size: (u32, u32)) -> Result<Self, Error> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.0 as i32,
+                biHeight: -(size.1 as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        // The dimensions have been bounded before any GDI allocation.
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return Err(last_error("CreateCompatibleDC"));
+            }
+            let mut pixels = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            if bitmap.is_null() {
+                let error = last_error("CreateDIBSection");
+                DeleteDC(dc);
+                return Err(error);
+            }
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() || previous as isize == -1 {
+                let error = last_error("SelectObject");
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return Err(error);
+            }
+            Ok(Self {
+                dc,
+                bitmap,
+                previous,
+                pixels: pixels.cast(),
+                size,
+            })
+        }
+    }
+
+    fn write(&mut self, frame: &Frame) -> Result<(), Error> {
+        // Flush earlier BitBlt reads before writing the DIB's shared memory.
+        check(unsafe { GdiFlush() }, "GdiFlush")?;
+        let bytes = frame.indices.len() * 4;
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.pixels, bytes) };
+        for (pixel, &index) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&frame.indices) {
+            let [r, g, b] = frame.palette[index as usize];
+            pixel.copy_from_slice(&[b, g, r, 0]);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+struct Events {
+    handle: Cell<HWND>,
+    active: Cell<bool>,
+    client: Cell<(u32, u32)>,
+    logical: Cell<(u32, u32)>,
+    position: Cell<(i32, i32)>,
+    last_pointer: Cell<[u16; 2]>,
+    inside: Cell<bool>,
+    tracking_leave: Cell<bool>,
+    buttons: Cell<u16>,
+    keys: RefCell<[bool; 256]>,
+    buffer: RefCell<Option<Buffer>>,
+    failure: Cell<Option<Error>>,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self {
+            handle: Cell::new(null_mut()),
+            active: Cell::new(false),
+            client: Cell::new(INITIAL_SIZE),
+            logical: Cell::new(INITIAL_SIZE),
+            position: Cell::new((0, 0)),
+            last_pointer: Cell::new([0, 0]),
+            inside: Cell::new(false),
+            tracking_leave: Cell::new(false),
+            buttons: Cell::new(0),
+            keys: RefCell::new([false; 256]),
+            buffer: RefCell::new(None),
+            failure: Cell::new(None),
+        }
+    }
+}
+
+impl Events {
+    fn clear_input(&self) {
+        self.buttons.set(0);
+        self.keys.borrow_mut().fill(false);
+    }
+
+    fn point(&self) -> Option<[u16; 2]> {
+        let (x, y) = self.position.get();
+        let (width, height) = self.client.get();
+        let logical = self.logical.get();
+        if self.inside.get() && x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height {
+            Some([
+                (u64::from(x as u32) * u64::from(logical.0) / u64::from(width)) as u16,
+                (u64::from(y as u32) * u64::from(logical.1) / u64::from(height)) as u16,
+            ])
+        } else {
+            None
+        }
+    }
+
+    fn mouse_message(&self, hwnd: HWND, packed: LPARAM) {
+        self.inside.set(true);
+        self.position
+            .set((packed as i16 as i32, (packed >> 16) as i16 as i32));
+        if !self.tracking_leave.get() {
+            // Application-posted messages carry their own coordinates but do
+            // not move the system cursor. Only device input needs native leave
+            // tracking against that cursor.
+            let mut source = INPUT_MESSAGE_SOURCE::default();
+            if unsafe { GetCurrentInputMessageSource(&mut source) } == 0
+                || source.deviceType == IMDT_UNAVAILABLE
+            {
+                return;
+            }
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            self.tracking_leave
+                .set(unsafe { TrackMouseEvent(&mut track) } != 0);
+        }
+    }
+}
+
+/// Owns one window and its GDI buffer on the thread that created them.
+///
+/// ```compile_fail
+/// fn send<T: Send>() {}
+/// send::<system35_desktop::Window>();
+/// ```
+pub struct Window {
+    events: ManuallyDrop<Box<Events>>,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl Window {
+    pub fn new() -> Result<Self, Error> {
+        prepare_thread()?;
+        let events = Box::<Events>::default();
+        // Events remains at this address through WM_NCDESTROY, even if Window
+        // moves. The !Send marker keeps all native calls on the GUI thread.
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            if instance.is_null() {
+                return Err(last_error("GetModuleHandleW"));
+            }
+            let class = WNDCLASSW {
+                style: CLASS_STYLE,
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance,
+                hbrBackground: GetStockObject(NULL_BRUSH),
+                lpszClassName: w!("ALICE-SOFT SYSTEM3.5"),
+                ..WNDCLASSW::default()
+            };
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(last_error("RegisterClassW"));
+            }
+            let handle = CreateWindowExW(
+                0,
+                class.lpszClassName,
+                w!("System 3.5"),
+                STYLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                INITIAL_SIZE.0 as i32,
+                INITIAL_SIZE.1 as i32,
+                null_mut(),
+                null_mut(),
+                instance,
+                (&*events as *const Events).cast(),
+            );
+            if handle.is_null() {
+                return Err(last_error("CreateWindowExW"));
+            }
+            ImmAssociateContext(handle, null_mut());
+        }
+        let window = Self {
+            events: ManuallyDrop::new(events),
+            _thread: PhantomData,
+        };
+        resize_centered(window.handle()?, INITIAL_SIZE)?;
+        unsafe {
+            ShowWindow(window.handle()?, SW_SHOW);
+            UpdateWindow(window.handle()?);
+        }
+        window.failure()?;
+        Ok(window)
+    }
+
+    fn handle(&self) -> Result<HWND, Error> {
+        let handle = self.events.handle.get();
+        if handle.is_null() {
+            Err(Error::Closed)
+        } else {
+            Ok(handle)
+        }
+    }
+
+    fn failure(&self) -> Result<(), Error> {
+        self.events.failure.take().map_or(Ok(()), Err)
+    }
+
+    /// Presents the displayed palette without interpolation. A new viewport
+    /// size resizes and recenters the client; a user resize is retained.
+    pub fn present(&self, frame: &Frame) -> Result<(), Error> {
+        let handle = self.handle()?;
+        if frame.width == 0
+            || frame.height == 0
+            || frame.width > MAX_SIDE
+            || frame.height > MAX_SIDE
+            || u64::from(frame.width) * u64::from(frame.height) > MAX_PIXELS as u64
+            || u64::from(frame.width) * u64::from(frame.height) != frame.indices.len() as u64
+        {
+            return Err(Error::FrameDimensions);
+        }
+        let size = (frame.width, frame.height);
+        {
+            let mut buffer = self.events.buffer.borrow_mut();
+            if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
+                *buffer = Some(Buffer::new(size)?);
+            }
+            if let Some(buffer) = buffer.as_mut() {
+                buffer.write(frame)?;
+            }
+        }
+        if self.events.logical.replace(size) != size {
+            resize_centered(handle, size)?;
+        }
+        // The callback borrows the finished buffer only after the write ends.
+        check(
+            unsafe { InvalidateRect(handle, null(), 0) },
+            "InvalidateRect",
+        )?;
+        check(unsafe { UpdateWindow(handle) }, "UpdateWindow")?;
+        self.failure()
+    }
+
+    /// Drains this GUI thread's messages. False means this window was closed.
+    pub fn pump(&self) -> Result<bool, Error> {
+        let mut message = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if message.message == WM_QUIT {
+                    if let Ok(handle) = self.handle() {
+                        DestroyWindow(handle);
+                    }
+                    break;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        self.failure()?;
+        Ok(!self.events.handle.get().is_null())
+    }
+
+    /// Returns logical client coordinates and the native left/right bits.
+    /// Outside the client, coordinates retain the last in-client answer.
+    pub fn pointer(&self) -> [u16; 3] {
+        let buttons = self.pointer_sample().map_or(0, |point| point[2]);
+        let [x, y] = self.events.last_pointer.get();
+        [x, y, buttons]
+    }
+
+    pub fn active(&self) -> bool {
+        self.events.active.get() && !self.events.handle.get().is_null()
+    }
+
+    pub fn client_size(&self) -> (u32, u32) {
+        self.events.client.get()
+    }
+
+    /// None means IM must retain its existing coordinates and result word.
+    pub fn pointer_sample(&self) -> Option<[u16; 3]> {
+        if !self.active() {
+            return None;
+        }
+        let [x, y] = self.events.point()?;
+        self.events.last_pointer.set([x, y]);
+        Some([x, y, self.events.buttons.get()])
+    }
+
+    fn menu_position(&self) -> (i32, i32) {
+        let mut point = self.events.position.get();
+        if !self.events.inside.get() && !self.events.handle.get().is_null() {
+            let mut cursor = POINT::default();
+            unsafe {
+                if GetCursorPos(&mut cursor) != 0
+                    && ScreenToClient(self.events.handle.get(), &mut cursor) != 0
+                {
+                    point = (cursor.x, cursor.y);
+                }
+            }
+        }
+        point
+    }
+
+    /// Returns the unclipped signed client position in logical coordinates.
+    pub fn menu_pointer(&self) -> [u16; 3] {
+        let point = self.menu_position();
+        let (width, height) = self.events.client.get();
+        let logical = self.events.logical.get();
+        let coordinate = |value, logical, client| {
+            if client == 0 {
+                0
+            } else {
+                (i64::from(value) * i64::from(logical) / i64::from(client)) as u16
+            }
+        };
+        [
+            coordinate(point.0, logical.0, width),
+            coordinate(point.1, logical.1, height),
+            if self.events.active.get() {
+                self.events.buttons.get()
+            } else {
+                0
+            },
+        ]
+    }
+
+    /// Menus project their bounds into client pixels before hit testing.
+    /// Coordinates are unscaled signed client positions in their low words.
+    pub fn menu_client_pointer(&self) -> [u16; 3] {
+        let point = self.menu_position();
+        [
+            point.0 as u16,
+            point.1 as u16,
+            if self.events.active.get() {
+                self.events.buttons.get()
+            } else {
+                0
+            },
+        ]
+    }
+
+    /// Takes a nonblocking IK snapshot. The host implements the waits,
+    /// confirm-release handling and repeat delay of modes 0 and 1.
+    pub fn key(&self, mode: u16) -> u16 {
+        if !self.events.active.get() || self.events.handle.get().is_null() {
+            return 0;
+        }
+        let keys = self.events.keys.borrow();
+        let mut value = 0;
+        if matches!(mode, 0 | 1 | 3 | 6) {
+            for (virtual_keys, bit) in [
+                (&[0x26, 0x68][..], 1),
+                (&[0x28, 0x62][..], 2),
+                (&[0x25, 0x64][..], 4),
+                (&[0x27, 0x66][..], 8),
+                (&[0x0d][..], 16),
+                (&[0x20][..], 32),
+                (&[0x1b][..], 64),
+                (&[0x09][..], 128),
+            ] {
+                if virtual_keys.iter().any(|&key| keys[key]) {
+                    value |= bit;
+                }
+            }
+        }
+        if matches!(mode, 2 | 6) || matches!(mode, 0 | 1) && self.events.point().is_some() {
+            value |= self.events.buttons.get();
+        }
+        value
+    }
+
+    /// Applies MT's title suffix to an already decoded scenario string.
+    pub fn set_title(&self, title: &str) -> Result<(), Error> {
+        let handle = self.handle()?;
+        if title.contains('\0') {
+            return Err(Error::TitleContainsNul);
+        }
+        let caption = wide(&format!("{title} - System 3.5"));
+        check(
+            unsafe { SetWindowTextW(handle, caption.as_ptr()) },
+            "SetWindowTextW",
+        )
+    }
+
+    /// Applies MT without replacing the ANSI code page used by the runtime.
+    pub fn set_title_bytes(&self, title: &[u8]) -> Result<(), Error> {
+        let handle = self.handle()?;
+        if title.contains(&0) {
+            return Err(Error::TitleContainsNul);
+        }
+        if title.len() > 242 {
+            return Err(Error::TitleLength);
+        }
+        let mut caption = [0u8; 256];
+        let suffix = b" - System 3.5";
+        caption[..title.len()].copy_from_slice(title);
+        caption[title.len()..title.len() + suffix.len()].copy_from_slice(suffix);
+        check(
+            unsafe { SetWindowTextA(handle, caption.as_ptr()) },
+            "SetWindowTextA",
+        )
+    }
+
+    /// The three low words returned by ZZ3: desktop width, height and depth.
+    pub fn desktop(&self) -> [u16; 3] {
+        unsafe {
+            let desktop = GetDesktopWindow();
+            let mut rect = RECT::default();
+            GetClientRect(desktop, &mut rect);
+            let dc = GetDC(desktop);
+            let depth = if dc.is_null() {
+                0
+            } else {
+                let depth = GetDeviceCaps(dc, BITSPIXEL as i32);
+                ReleaseDC(desktop, dc);
+                depth
+            };
+            [rect.right as u16, rect.bottom as u16, depth as u16]
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let handle = self.events.handle.get();
+        unsafe {
+            if handle.is_null() || DestroyWindow(handle) != 0 {
+                ManuallyDrop::drop(&mut self.events);
+            }
+            // If native destruction fails, retain the callback storage rather
+            // than leave a live HWND referring to freed Rust memory.
+        }
+    }
+}
+
+fn resize_centered(handle: HWND, size: (u32, u32)) -> Result<(), Error> {
+    unsafe {
+        let mut desktop = RECT::default();
+        check(
+            GetClientRect(GetDesktopWindow(), &mut desktop),
+            "GetClientRect",
+        )?;
+        // The runtime makes two passes so the final placement uses the new
+        // client dimensions and the actual nonclient borders (0x410822).
+        for _ in 0..2 {
+            let mut outer = RECT::default();
+            let mut client = RECT::default();
+            let mut origin = POINT::default();
+            check(GetWindowRect(handle, &mut outer), "GetWindowRect")?;
+            check(GetClientRect(handle, &mut client), "GetClientRect")?;
+            check(ClientToScreen(handle, &mut origin), "ClientToScreen")?;
+            let x = (desktop.right - client.right) / 2 - (origin.x - outer.left);
+            let y = (desktop.bottom - client.bottom) / 2 - (origin.y - outer.top);
+            let width = outer.right - outer.left - client.right + size.0 as i32;
+            let height = outer.bottom - outer.top - client.bottom + size.1 as i32;
+            check(MoveWindow(handle, x, y, width, height, 1), "MoveWindow")?;
+        }
+    }
+    Ok(())
+}
+
+unsafe fn paint(handle: HWND, events: &Events) -> Result<(), Error> {
+    let mut paint = PAINTSTRUCT::default();
+    unsafe {
+        let dc = BeginPaint(handle, &mut paint);
+        let result = if dc.is_null() {
+            Err(last_error("BeginPaint"))
+        } else if let Some(buffer) = events.buffer.borrow().as_ref() {
+            let client = events.client.get();
+            if client.0 == 0 || client.1 == 0 {
+                Ok(())
+            } else {
+                SetStretchBltMode(dc, COLORONCOLOR);
+                check(
+                    StretchBlt(
+                        dc,
+                        0,
+                        0,
+                        client.0 as i32,
+                        client.1 as i32,
+                        buffer.dc,
+                        0,
+                        0,
+                        buffer.size.0 as i32,
+                        buffer.size.1 as i32,
+                        SRCCOPY,
+                    ),
+                    "StretchBlt",
+                )
+            }
+        } else {
+            Ok(())
+        };
+        EndPaint(handle, &paint);
+        result
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    handle: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if message == WM_NCCREATE {
+            let create = &*(lparam as *const CREATESTRUCTW);
+            let events = &*(create.lpCreateParams as *const Events);
+            SetWindowLongPtrW(handle, GWLP_USERDATA, create.lpCreateParams as isize);
+            events.handle.set(handle);
+        }
+        let pointer = GetWindowLongPtrW(handle, GWLP_USERDATA) as *const Events;
+        if let Some(events) = pointer.as_ref() {
+            match message {
+                WM_PAINT => {
+                    if let Err(error) = paint(handle, events) {
+                        events.failure.set(Some(error));
+                    }
+                    return 0;
+                }
+                WM_ERASEBKGND => return 1,
+                WM_SIZE => {
+                    events
+                        .client
+                        .set((lparam as u16 as u32, (lparam >> 16) as u16 as u32));
+                }
+                WM_ACTIVATE => {
+                    let active = wparam as u16 != WA_INACTIVE as u16;
+                    events.active.set(active);
+                    if !active {
+                        events.clear_input();
+                        if GetCapture() == handle {
+                            ReleaseCapture();
+                        }
+                    }
+                }
+                WM_KILLFOCUS | WM_CANCELMODE => {
+                    events.clear_input();
+                    if GetCapture() == handle {
+                        ReleaseCapture();
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP if wparam < 256 => {
+                    events.keys.borrow_mut()[wparam] =
+                        matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                }
+                WM_MOUSEMOVE => events.mouse_message(handle, lparam),
+                WM_MOUSELEAVE => {
+                    events.inside.set(false);
+                    events.tracking_leave.set(false);
+                }
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                    events.mouse_message(handle, lparam);
+                    events.buttons.set(
+                        events.buttons.get() | if message == WM_LBUTTONDOWN { 16 } else { 32 },
+                    );
+                    SetCapture(handle);
+                    return 0;
+                }
+                WM_LBUTTONUP | WM_RBUTTONUP => {
+                    events.mouse_message(handle, lparam);
+                    events
+                        .buttons
+                        .set(events.buttons.get() & !if message == WM_LBUTTONUP { 16 } else { 32 });
+                    if events.buttons.get() == 0 && GetCapture() == handle {
+                        ReleaseCapture();
+                    }
+                    return 0;
+                }
+                WM_CAPTURECHANGED if lparam as HWND != handle => events.buttons.set(0),
+                WM_SETCURSOR if lparam as u16 == HTCLIENT as u16 => {
+                    SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+                    return 1;
+                }
+                WM_CLOSE => {
+                    if DestroyWindow(handle) == 0 {
+                        events.failure.set(Some(last_error("DestroyWindow")));
+                    }
+                    return 0;
+                }
+                WM_NCDESTROY => {
+                    events.clear_input();
+                    events.active.set(false);
+                    events.handle.set(null_mut());
+                    SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(handle, message, wparam, lparam)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use super::Window;
+
+    /// The HWND is valid only while its Window remains open on its GUI thread.
+    pub fn window_handle(window: &Window) -> usize {
+        window.events.handle.get() as usize
+    }
+}
+
+#[cfg(test)]
+mod tests;

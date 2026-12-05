@@ -1,0 +1,118 @@
+//! Window presentation and local input for the System 3.5 VM.
+
+use std::fmt;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(all(windows, any(test, feature = "testing")))]
+pub use windows::testing;
+#[cfg(windows)]
+pub use windows::{Window, ticks};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    WindowsOnly,
+    Closed,
+    FrameDimensions,
+    TitleContainsNul,
+    TitleLength,
+    TestDesktop,
+    Win32 { operation: &'static str, code: u32 },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WindowsOnly => f.write_str("desktop presentation requires Windows"),
+            Self::Closed => f.write_str("the game window is closed"),
+            Self::FrameDimensions => f.write_str("invalid window frame dimensions"),
+            Self::TitleContainsNul => f.write_str("window title contains a NUL character"),
+            Self::TitleLength => f.write_str("window title exceeds 242 bytes"),
+            Self::TestDesktop => f.write_str("invalid or inconsistent SYSTEM35_TEST_DESKTOP"),
+            Self::Win32 { operation, code: 0 } => write!(f, "{operation} failed"),
+            Self::Win32 { operation, code } => write!(
+                f,
+                "{operation}: {}",
+                std::io::Error::from_raw_os_error(*code as i32)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(not(windows))]
+mod unsupported {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use super::Error;
+    use system35_host::Frame;
+
+    pub struct Window(PhantomData<Rc<()>>);
+
+    impl Window {
+        pub fn new() -> Result<Self, Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn present(&self, _: &Frame) -> Result<(), Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn pump(&self) -> Result<bool, Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn pointer(&self) -> [u16; 3] {
+            [0; 3]
+        }
+
+        pub fn active(&self) -> bool {
+            false
+        }
+
+        pub fn client_size(&self) -> (u32, u32) {
+            (0, 0)
+        }
+
+        pub fn pointer_sample(&self) -> Option<[u16; 3]> {
+            None
+        }
+
+        pub fn menu_pointer(&self) -> [u16; 3] {
+            [0; 3]
+        }
+
+        pub fn menu_client_pointer(&self) -> [u16; 3] {
+            [0; 3]
+        }
+
+        pub fn key(&self, _: u16) -> u16 {
+            0
+        }
+
+        pub fn set_title(&self, _: &str) -> Result<(), Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn set_title_bytes(&self, _: &[u8]) -> Result<(), Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn desktop(&self) -> [u16; 3] {
+            [0; 3]
+        }
+    }
+
+    pub fn ticks() -> u32 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u32
+    }
+}
+
+#[cfg(not(windows))]
+pub use unsupported::{Window, ticks};

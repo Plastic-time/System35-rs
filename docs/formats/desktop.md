@@ -1,0 +1,164 @@
+# Desktop window and input
+
+This page describes the Japanese System 3.5 1.00 runtime listed in
+[the game inventory](../games/kichikuou-rance.md). Its SHA-256 is
+`ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811`.
+Both Japanese scenario sets use this runtime. Addresses below refer to
+that executable.
+
+## Window and presentation
+
+| Status | Property | Native evidence |
+|---|---|---|
+| Observed | Class name `ALICE-SOFT SYSTEM3.5` | Registration at `0x4114D4`; pointer `0x43657C` refers to the string at `0x4365A8`. |
+| Observed | Class style `0x2003` | `0x4114DE`: `CS_HREDRAW`, `CS_VREDRAW`, `CS_BYTEALIGNWINDOW`. The class has a null cursor, a `NULL_BRUSH` background and the procedure at `0x410D23`. `WM_CREATE` loads the standard arrow cursor. |
+| Observed | Normal window style `0x00CF0000`, extended style 0 | `0x411EAB..0x411EBB`: `WS_OVERLAPPEDWINDOW`, including a sizing frame and maximize button. Mode 2 instead uses `0x00CB0000` at `0x411CF1..0x411D01`; mode 1 uses popup windows. |
+| Observed | Initial viewport 640×400 | The graphics viewport is initialized to this size; see [indexed graphics](graphics.md). |
+| Observed | Client resize and centering | `0x410822` makes two `MoveWindow` passes. Each uses the current outer/client borders and centers the client within `GetDesktopWindow`'s client rectangle. It uses the whole desktop rather than the work area. |
+| Observed | Viewport changes request a new client size | `WV` dispatches at `0x4246B0`. `0x4194FF` calls `0x410822` when the viewport width or height changes. Changing only its source origin does not resize the window. |
+| Observed | User resizing changes the destination only | `WM_SIZE` in `0x410D23` stores the low/high client-size words at `0x46D830` and `0x46D834`. The logical viewport stays separate. |
+| Observed | Arbitrary independent horizontal/vertical scaling | Full repaint `0x418FB7` and partial repaint `0x418E87` use `StretchBlt`, `SRCCOPY` and stretch mode 3 (`COLORONCOLOR`). They fill the current client rectangle without aspect-ratio preservation or interpolation. |
+| Observed | MT appends ` - System 3.5` | `0x41DC41` reads the scenario string and calls `SetWindowTextA`. The initial title is `System 3.5`. |
+| Inferred | DPI-unaware logical coordinates | The executable has no manifest resource and no DPI-awareness initialization was identified. The desktop host explicitly uses an unaware thread context. Display-system scaling outside the client DC remains Windows behavior. |
+
+**Observed at runtime:** the default normal window has style
+`0x14CF0000`, including the system-added visible and sibling-clipping
+bits, extended style `0x100` (`WS_EX_WINDOWEDGE`), class style `0x2003`,
+a 640×400 client rectangle and a reported DPI of 96.
+
+**Derived presentation:** `system35-desktop` converts each frame's indices
+through its displayed palette into a top-down 32-bit GDI DIB. This retains
+the palette's exact RGB values on a true-color display. The memory DC,
+selected bitmap and previous selected object have one owner. A repaint
+uses the same `COLORONCOLOR` operation as the native runtime. A viewport
+size change requests a client resize; presenting another frame of the
+same size retains a user resize. Windows' normal minimum window size
+still applies.
+
+`set_title_bytes` passes the scenario's raw title bytes and the ASCII
+suffix to `SetWindowTextA`. The active Windows ANSI code page therefore
+affects the caption, as it does in the original. `set_title` is a separate
+Unicode convenience API. The raw API rejects NUL bytes and titles longer
+than 242 bytes before copying into bounded caption storage. It does not
+reproduce a native stack overwrite or the separate 63-byte cached title.
+
+The host validates frame dimensions and pixel count before allocation.
+It supports the renderer's bounds of 8192 per side and 16 MiB of indexed
+pixels. Invalid frames and Win32 failures return typed errors. The window
+and its callback storage remain on the creating thread; `Window` is
+neither `Send` nor `Sync`. Closing the window makes `pump` return false.
+
+## Pointer queries
+
+**Observed:** `IM` (`0x41C615`, pointer branch `0x41CB30..0x41CC26`)
+reads `GetCursorPos`, converts through `ScreenToClient`, and tests the
+half-open client rectangle: `0 <= x < width`, `0 <= y < height`.
+It maps coordinates through `0x419079` using signed integer division:
+
+```text
+x = client_x * viewport_width / client_width
+y = client_y * viewport_height / client_height
+```
+
+The viewport's source origin is not added. Left and right mouse buttons
+are 16 and 32. Outside the client, IM leaves both coordinate destinations
+and v0 unchanged. When inactive, it writes v0=0 without changing the
+coordinates. The active flag comes from `WM_ACTIVATE` in `0x410D23` and
+is read through `0x410680`.
+
+**Derived input boundary:** window messages retain local button and key
+state. No global keyboard or button state is queried. Capture keeps
+button-release messages attached to the window during a drag. Lost
+capture, cancellation, focus loss and deactivation clear held input.
+`pointer_sample` supplies an optional in-client answer; a caller leaves
+the IM coordinate destinations unchanged when it returns none. The
+caller distinguishes inactive input when applying v0's native rule.
+`pointer` is a convenience snapshot that retains its last coordinates
+and reports zero buttons when no sample is available.
+
+Menus use `menu_client_pointer`, which supplies the signed, unclipped
+client pixel position in its low words. `client_size` supplies the current
+destination dimensions. Bounds must be projected into those pixels before
+testing; rounding the pointer to logical coordinates first can change a
+boundary result. `menu_pointer` retains the logical-coordinate snapshot.
+While device input remains inside the
+window, its message coordinates are used. After a native mouse-leave
+notification, the cursor position can still be converted to this window's
+client coordinates. Application-posted mouse messages keep their supplied
+coordinates. They do not request leave tracking against an unmoved system
+cursor. Input source identification uses
+[`GetCurrentInputMessageSource`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcurrentinputmessagesource).
+
+## Key snapshots and waits
+
+**Observed:** the IK dispatcher is `0x41C615`, with modes at
+`0x41C6B0..0x41CAC7`. Its keyboard bits are:
+
+| Bit | Keys |
+|---:|---|
+| 1 | Up, numpad 8 |
+| 2 | Down, numpad 2 |
+| 4 | Left, numpad 4 |
+| 8 | Right, numpad 6 |
+| 16 | Enter |
+| 32 | Space |
+| 64 | Escape |
+| 128 | Tab |
+
+Mode 2 polls mouse bits only. Mode 3 polls keyboard bits only. Mode 6
+combines both. Modes 0 and 1 wait through `0x422950`, which also combines
+the bits but accepts mouse buttons only inside the client. The helper
+waits for a pure confirm value of 16 to be released. Seeing cancel during
+that release wait can change the returned word to 48. Mode 0 enables the
+helper's initial 333 ms held-key repeat delay; mode 1 does not.
+
+**Derived API boundary:** `Window::key(mode)` returns a nonblocking
+snapshot of these bits. Scheduling, waiting and confirm-release handling
+belong to the VM host. It reads only messages delivered to this window.
+The original uses `GetAsyncKeyState`; its window procedure does not
+maintain button or key state for these polls. Posting a mouse message to
+the original alone therefore does not change its asynchronous button
+answer.
+
+## Menus
+
+**Observed:** `0x422155` projects menu bounds into the current client
+size. All four bounds tested by `0x4223F6` are inclusive. Its row index
+is `(client_y - projected_top + 1) / projected_row_height`, where the
+row height is `(choice_font_size + 4) * client_height / viewport_height`.
+Only a changed mouse y coordinate refreshes the mouse selection and
+inside test. A horizontal move alone retains that state.
+
+On a highlight change, `0x4223F6` repaints the previous two outlines in
+the choice background color at `0x4358C4`, then paints the new outlines
+with the frame color at `0x4358C2`. Leaving the tested bounds or moving
+past the last option erases the previous outline. Exit erases its outer
+outline before returning the one-based option, or zero for cancellation.
+
+The menu's input helper `0x4221C5` has a distinct bit layout: Enter=1,
+right mouse or Space=2, Escape=4, Tab=8, left mouse=16, and an arrow-key
+marker of `0x8000`. Arrow keys move the current option; left/right jump
+to its first/last item. Direction changes act immediately, and held
+direction repeats are gated by 1500 ms. Enter waits for release before
+returning its confirmation bit. A left click selects after release.
+Right mouse or Space without left mouse cancels. Escape alone does not
+take the cancellation branch in this function.
+
+## Platform boundaries
+
+**Derived:** `SYSTEM35_TEST_DESKTOP` selects an already existing desktop.
+Construction opens one shared handle and each GUI thread attaches once,
+before creating a window. It never creates a desktop or changes the
+visible desktop. Window tests run serially on dedicated, joined GUI
+threads. Runs that set the variable execute every window
+case. Without the variable, including in public CI, each window case
+prints `SKIP` and returns before creating a window. A configured desktop
+that is invalid or unavailable remains a test failure. Ordinary play uses the
+calling thread's desktop when the variable is absent. IME is disabled
+on the GUI thread and detached from the game window.
+
+**Incomplete:** fullscreen and alternate window modes; the native menu
+bar and settings dialogs; the original icon and custom cursors; palette
+devices; other runtime builds; and physical-device input on a visible
+desktop or at a DPI other than 96. Matching synthetic window messages
+does not establish those paths.
