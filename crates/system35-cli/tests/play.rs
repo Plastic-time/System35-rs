@@ -44,7 +44,6 @@ mod support;
 #[test]
 fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP play window: isolated test desktop is not set");
         return;
@@ -57,6 +56,50 @@ fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
         }
         Err(error) => panic!("cannot initialize play font: {error}"),
     }
+    let Some(runtime) = std::env::var_os("SYSTEM35_RUNTIME") else {
+        eprintln!("SKIP play window: SYSTEM35_RUNTIME is not set");
+        return;
+    };
+    let cleanup = game();
+    let directory = &cleanup.0;
+    let runtime = runtime.to_str().unwrap();
+    let output = play(directory, &["--seed", "1", "--runtime", runtime]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    let destination = directory.join("never.png");
+    let output = play(
+        &directory,
+        &[
+            "--at",
+            "message:1",
+            "--out",
+            destination.to_str().unwrap(),
+            "--runtime",
+            runtime,
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("halted before play checkpoint"));
+    assert!(!destination.exists());
+}
+
+#[cfg(windows)]
+struct Cleanup(std::path::PathBuf);
+#[cfg(windows)]
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[cfg(windows)]
+fn game() -> Cleanup {
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let directory = std::env::temp_dir().join(format!(
         "system35-play-{}-{}",
@@ -64,13 +107,6 @@ fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&directory).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-    let _cleanup = Cleanup(directory.clone());
     let body = b"CF\x40\x7f\x40\x7f\x44\x7f\x44\x7f\x40\x7fZZ\0";
     let mut scenario = b"S350".to_vec();
     scenario.extend(32u32.to_le_bytes());
@@ -88,19 +124,31 @@ fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
         support::fixture(1, &[(b"unused.PMS", b"")], &[(1, 1)], true),
     )
     .unwrap();
-    let output = play(&directory, &["--seed", "1"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
-    let destination = directory.join("never.png");
-    let output = play(
-        &directory,
-        &["--at", "message:1", "--out", destination.to_str().unwrap()],
-    );
+    Cleanup(directory)
+}
+
+#[cfg(windows)]
+#[test]
+fn play_requires_a_matching_runtime_before_opening_the_window() {
+    let cleanup = game();
+    let directory = &cleanup.0;
+    for invalid in [false, true] {
+        if invalid {
+            std::fs::write(directory.join("SYSTEM35.EXE"), b"another build").unwrap();
+        }
+        let output = play(directory, &[]);
+        assert!(
+            !output.status.success(),
+            "missing matching runtime must fail before play"
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("--runtime"), "{error}");
+        assert!(!error.contains("OpenDesktop"), "{error}");
+    }
+    let wrong = directory.join("SYSTEM35.EXE");
+    let output = play(directory, &["--runtime", wrong.to_str().unwrap()]);
+    let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("halted before play checkpoint"));
-    assert!(!destination.exists());
+    assert!(error.contains("expected Japanese System 3.5"), "{error}");
+    assert!(error.contains("ac99fbcd"), "{error}");
 }

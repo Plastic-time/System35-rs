@@ -202,7 +202,7 @@ struct PlayHost {
     location: Location,
     keys: KeyRepeat,
     last_pointer: Option<Location>,
-    marker: Option<[u8; 32]>,
+    marker: [u8; 32],
 }
 
 impl PlayHost {
@@ -301,12 +301,7 @@ impl Host for PlayHost {
         text: Option<&[u8]>,
     ) -> std::result::Result<GraphicResult, ErrorKind> {
         if op.bytes() == b"A" {
-            let Some(marker) = self.marker else {
-                return self.effect(Err(Error::Unsupported(
-                    "A wait marker needs --runtime <SYSTEM35.EXE>",
-                )));
-            };
-            self.scene.wait_marker(&marker);
+            self.scene.wait_marker(&self.marker);
             self.present()?;
             loop {
                 let result = poll_key(&mut self.window, &self.clock, &mut self.keys, true);
@@ -520,6 +515,14 @@ impl Host for PlayHost {
     }
 }
 
+fn load_marker(path: &Path) -> Result<[u8; 32]> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(274433).read_to_end(&mut bytes)?;
+    system35_host::runtime::wait_marker(&bytes).map_err(|_| {
+        format!("{}: expected Japanese System 3.5 runtime (SHA-256 ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811)", path.display()).into()
+    })
+}
+
 pub fn run(args: &[OsString]) -> Result<u8> {
     let (directory, args) = args.split_first().ok_or(crate::USAGE)?;
     let (mut seed, mut baseline, mut font, mut input_file, mut at, mut out, mut runtime) =
@@ -585,21 +588,17 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut scenarios = input::game_set(Path::new(directory), b'S')?;
     let images = input::game_set(Path::new(directory), b'G')?;
     let mut vm = Vm::new(limit)?;
-    let automatic_runtime = [
-        Path::new(directory).join("SYSTEM35.EXE"),
-        Path::new(directory).join("..").join("SYSTEM35.EXE"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file());
-    let runtime = runtime.map(Path::new).or(automatic_runtime.as_deref());
-    let marker = runtime
-        .map(|path| -> Result<_> {
-            let mut bytes = Vec::new();
-            File::open(path)?.take(274433).read_to_end(&mut bytes)?;
-            system35_host::runtime::wait_marker(&bytes)
-                .map_err(|error| format!("{}: {error}", path.display()).into())
-        })
-        .transpose()?;
+    let marker = if let Some(runtime) = runtime {
+        load_marker(Path::new(runtime))?
+    } else {
+        [
+            Path::new(directory).join("SYSTEM35.EXE"),
+            Path::new(directory).join("..").join("SYSTEM35.EXE"),
+        ]
+        .into_iter()
+        .find_map(|path| load_marker(&path).ok())
+        .ok_or("no matching Japanese System 3.5 runtime found; use --runtime <SYSTEM35.EXE>")?
+    };
     let window = Window::new().map_err(platform)?;
     let started = system35_desktop::ticks();
     let baseline = baseline.unwrap_or(started);
