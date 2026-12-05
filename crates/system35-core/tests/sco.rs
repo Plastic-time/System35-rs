@@ -1,6 +1,6 @@
 use system35_core::sco::{
-    ErrorKind, Instruction, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page,
-    Token, expand_message,
+    ErrorKind, Expression, Instruction, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH,
+    Operand, Page, Token, expand_message,
 };
 
 #[test]
@@ -232,6 +232,48 @@ fn encoder_rejects_length_changes_and_models_that_decode_differently() {
     assert!(
         page.encode().is_err(),
         "unread bytes belong only to the observed ZZ0 shape"
+    );
+}
+
+#[test]
+fn encoder_rejects_models_whose_bytes_match_but_whose_kind_differs() {
+    let bytes = fixture(b"\x82\xa0R");
+    let mut page = Page::decode(&bytes).unwrap();
+    page.instructions
+        .edit(0, |instruction| {
+            let InstructionKind::Message { choice, .. } = &mut instruction.kind else {
+                panic!("expected message");
+            };
+            *choice = true;
+        })
+        .unwrap();
+    assert!(
+        page.encode().is_err(),
+        "a plain message cannot be re-encoded as a choice"
+    );
+
+    let bytes = fixture(b"ZZ\0\x40\x7fR");
+    let mut page = Page::decode(&bytes).unwrap();
+    page.instructions
+        .edit(0, |instruction| {
+            instruction.unread = b"";
+            let InstructionKind::Command { operands, .. } = &mut instruction.kind else {
+                panic!("expected command");
+            };
+            operands.push(Operand::Expression(Expression {
+                tokens: vec![
+                    Token::Integer {
+                        value: 0,
+                        encoding: IntegerEncoding::Byte,
+                    },
+                    Token::End,
+                ],
+            }));
+        })
+        .unwrap();
+    assert!(
+        page.encode().is_err(),
+        "ZZ0 reads no native operand, so its trailing bytes cannot become one"
     );
 }
 
