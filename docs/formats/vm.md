@@ -114,10 +114,22 @@ the offscreen font warm-up and surface labels. Bitmap subtitles have no
 scanner event and are not invented as lines. This rule does not render
 pixels or implement glyph clipping.
 
+A label inside the viewport but outside the message rectangle is still a
+draw event. It remains available to `Host::draw` and `--trace`; it is not
+discarded from the VM. The native scanner and `0x424343` draw through the
+current surface state rather than classifying terminal lines. The terminal
+classification above is derived from that geometry.
+
 **Observed conversion:** `0x424343` uses the fast path at `0x4185C5`
 when text mode is at most one or character delay is zero. That path always
 expands compact kana. ZH's raw flag affects only delayed drawing. The
 terminal uses zero character delay and compact expansion.
+
+The fast loop converts each single-byte character through `0x424800` /
+`0x42482B`, then unconditionally advances by `dword_47C538` (`0x4185C5`).
+This includes ASCII and compact kana: both advance a full font cell.
+The delayed loop in `0x424343` likewise adds its font-size argument for
+each glyph. These paths do not use a half-font advance for single bytes.
 
 ## Text-host substitutions
 

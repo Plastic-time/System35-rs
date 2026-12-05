@@ -8,6 +8,51 @@ struct Rect {
     bottom: u16,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_text_outside_the_message_region_is_a_surface_label() {
+        let mut text = Text::new();
+        text.x = 0;
+        text.y = 0;
+        assert!(text.viewport.contains(text.x, text.y));
+        assert!(!text.visible());
+        text.x = 16;
+        text.y = 300;
+        assert!(text.visible());
+        text.viewport(0, 0, 10, 10);
+        assert!(!text.visible());
+    }
+
+    #[test]
+    fn rectangle_edges_are_inclusive_and_newline_clears_only_past_the_bottom() {
+        let mut text = Text::new();
+        text.x = 623;
+        text.y = 392;
+        assert!(text.visible());
+        text.x = 624;
+        assert!(!text.visible());
+        text.y = 372;
+        text.newline();
+        assert_eq!((text.x, text.y), (16, 390));
+        text.y = 373;
+        text.newline();
+        assert_eq!((text.x, text.y), (16, 302));
+        text.y = 0;
+        text.clear();
+        assert_eq!((text.x, text.y), (16, 302));
+    }
+
+    #[test]
+    fn fast_glyphs_advance_a_full_font_cell_even_for_ascii_and_compact_kana() {
+        let mut text = Text::new();
+        text.advance(b"A \xa6\x82\xa0");
+        assert_eq!(text.x, 16 + 4 * 16);
+    }
+}
+
 impl Rect {
     fn dimensions(left: u16, top: u16, width: u16, height: u16) -> Self {
         Self {
