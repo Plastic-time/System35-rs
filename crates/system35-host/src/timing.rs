@@ -62,8 +62,9 @@ pub struct CursorMotion {
     previous_tick: u32,
 }
 impl CursorMotion {
+    /// `0x4383CC` starts at 8 steps; the application menu offers 16, 8 and 2.
     pub fn menu(start: (i32, i32), target: (i32, i32), now: u32) -> Self {
-        Self::new(start, target, 16, now)
+        Self::new(start, target, 8, now)
     }
     pub fn new(start: (i32, i32), target: (i32, i32), steps: u16, now: u32) -> Self {
         Self {
@@ -353,12 +354,12 @@ mod tests {
     }
 
     #[test]
-    fn default_menu_cursor_uses_sixteen_tick_changes_and_seventeen_positions() {
+    fn default_menu_cursor_uses_eight_tick_changes_and_nine_positions() {
         let mut motion = CursorMotion::menu((0, 0), (160, 80), 50);
-        for index in 0..=16 {
+        for index in 0..=8 {
             assert_eq!(
                 motion.poll(50 + index),
-                Some((index as i32 * 10, index as i32 * 5))
+                Some((index as i32 * 20, index as i32 * 10))
             );
         }
         assert!(motion.finished());

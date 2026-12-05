@@ -163,12 +163,14 @@ without moving the mouse can therefore confirm option one.
 `0x4383B8`. If a new menu opens with the cursor outside, `0x4224A6`
 targets the centre of that row, clamped to the final option. The enabled
 flag `0x4383AC` starts at one. `0x422C41` calls SetCursorPos at each of
-16 interpolation steps, advancing once per GetTickCount change, then
-sets the exact target. Signed division truncates each coordinate delta.
+the interpolation steps in `0x4383CC`, advancing once per GetTickCount
+change, then sets the exact target. The step count starts at 8 in the
+executable's data; the application menu (`0x411392`, `0x4113A8`,
+`0x4113BE`) offers 16, 8 and 2, and `0x41137C` turns the move off. Signed division truncates each coordinate delta.
 Hidden desktops can reject SetCursorPos; that remains a no-op rather
 than a synthetic successful pointer movement. The computed path has
 synthetic-clock coverage. Registry and application-menu changes to the
-enabled flag and step count remain incomplete.
+enabled flag and step count remain incomplete (M5).
 
 The entry path retains the target's converted screen y as its initial
 previous-y value (`0x422578..0x422582`). This permits a horizontal cursor
