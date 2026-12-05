@@ -81,7 +81,8 @@ fn prepare_thread() -> Result<(), Error> {
                 let (opened_name, desktop) = DESKTOP
                     .get_or_init(|| {
                         let encoded = wide(name);
-                        // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
+                        // SAFETY: `encoded` is a NUL-terminated UTF-16 name that outlives
+                        // the call. The returned handle is kept for the process lifetime.
                         let handle = unsafe { OpenDesktopW(encoded.as_ptr(), 0, 0, 0x01ff) };
                         if handle.is_null() {
                             Err(last_error("OpenDesktopW"))
@@ -95,13 +96,16 @@ fn prepare_thread() -> Result<(), Error> {
                     return Err(Error::TestDesktop);
                 }
                 check(
-                    // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
+                    // SAFETY: the handle came from OpenDesktopW above and is never
+                    // closed. This thread has created no windows or hooks yet.
                     unsafe { SetThreadDesktop(*desktop as *mut c_void) },
                     "SetThreadDesktop",
                 )?;
             }
-            // SAFETY: The encoded name is NUL-terminated; the opened handle is retained for the process lifetime. Each GUI thread attaches once before creating windows. IME and DPI calls affect this thread only.
+            // SAFETY: thread id 0 selects the calling thread; no pointers are passed.
             check(unsafe { ImmDisableIME(0) }, "ImmDisableIME")?;
+            // SAFETY: the predefined context handle is valid and the call only
+            // changes this thread's DPI awareness.
             if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) }.is_null() {
                 return Err(last_error("SetThreadDpiAwarenessContext"));
             }
@@ -305,7 +309,8 @@ impl Events {
             // not move the system cursor. Only device input needs native leave
             // tracking against that cursor.
             let mut source = INPUT_MESSAGE_SOURCE::default();
-            // SAFETY: The HWND is live on this GUI thread; source and tracking structures are initialized, have their correct sizes, and are not retained by these synchronous calls.
+            // SAFETY: `source` is a writable, correctly sized stack value that
+            // the synchronous query does not retain.
             if unsafe { GetCurrentInputMessageSource(&mut source) } == 0
                 || source.deviceType == IMDT_UNAVAILABLE
             {
@@ -318,7 +323,8 @@ impl Events {
                 dwHoverTime: 0,
             };
             self.tracking_leave
-                // SAFETY: The HWND is live on this GUI thread; source and tracking structures are initialized, have their correct sizes, and are not retained by these synchronous calls.
+                // SAFETY: `track` is initialized with its size and this live HWND;
+                // TrackMouseEvent copies it and retains no pointer.
                 .set(unsafe { TrackMouseEvent(&mut track) } != 0);
         }
     }
@@ -382,7 +388,8 @@ impl Window {
             _thread: PhantomData,
         };
         resize_centered(window.handle()?, INITIAL_SIZE)?;
-        // SAFETY: The boxed Events stays at a stable address through CreateWindowExW and every callback. Creation failure destroys its HWND before the box is dropped; success transfers the box to Window until WM_NCDESTROY.
+        // SAFETY: the HWND was just created on this thread and is owned by
+        // `window`; both calls take no pointers.
         unsafe {
             ShowWindow(window.handle()?, SW_SHOW);
             UpdateWindow(window.handle()?);
@@ -438,6 +445,8 @@ impl Window {
             unsafe { InvalidateRect(handle, null(), 0) },
             "InvalidateRect",
         )?;
+        // SAFETY: the HWND is live on this thread. Any WM_PAINT it dispatches
+        // borrows only the completed buffer.
         check(unsafe { UpdateWindow(handle) }, "UpdateWindow")?;
         self.failure()
     }
@@ -613,8 +622,8 @@ impl Window {
             x: point.0,
             y: point.1,
         };
-        // SAFETY: the HWND is live on this thread; point is a stack value.
-        // SetCursorPos receives screen coordinates and retains no pointers.
+        // SAFETY: the HWND is live on this thread; point is a writable stack
+        // value that the synchronous call does not retain.
         unsafe {
             check(ClientToScreen(handle, &mut point), "ClientToScreen")?;
             Ok((point.x, point.y))

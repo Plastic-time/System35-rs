@@ -5,6 +5,7 @@ pub use system35_host::live::Pump;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+#[deny(clippy::undocumented_unsafe_blocks)]
 mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
