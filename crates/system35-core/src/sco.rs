@@ -929,12 +929,12 @@ mod allocation_tests {
     fn views_do_not_persist_and_edits_only_store_the_changed_record() {
         let mut bytes = Vec::from(&b"S350"[..]);
         bytes.extend_from_slice(&32u32.to_le_bytes());
-        bytes.extend_from_slice(&4128u32.to_le_bytes());
+        bytes.extend_from_slice(&4129u32.to_le_bytes());
         bytes.extend_from_slice(&7u32.to_le_bytes());
         bytes.resize(32, 0);
-        bytes.resize(4128, b'R');
+        bytes.resize(4129, b'R');
         let mut page = Page::decode(&bytes).unwrap();
-        assert_eq!(page.instructions.len(), 4096);
+        assert_eq!(page.instructions.len(), 4097);
         assert!(page.instructions.records.capacity() <= bytes.len() - 32);
         for instruction in page.instructions.iter() {
             let instruction = instruction.unwrap();
@@ -953,9 +953,9 @@ mod allocation_tests {
             .unwrap();
         assert_eq!(page.instructions.edits.len(), 1);
         assert_eq!(page.encode().unwrap(), bytes);
-        assert!(page.instructions.get(4096).unwrap().is_none());
+        assert!(page.instructions.get(4097).unwrap().is_none());
         assert!(matches!(
-            page.instructions.edit(4096, |_| {}).unwrap_err().kind,
+            page.instructions.edit(4097, |_| {}).unwrap_err().kind,
             ErrorKind::InvalidModel(_)
         ));
     }
