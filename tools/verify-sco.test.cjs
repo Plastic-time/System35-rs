@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {compareEvents, collectNativeEvents, lines, parseDisassembly, parseText, instrumentOffsets} = require('./verify-sco.cjs');
+const {assertSameOracleEvents, compareEvents, collectNativeEvents, lines, parseDisassembly, parseText, instrumentOffsets} = require('./verify-sco.cjs');
 
 test('offset instrumentation rejects unsupported reader shapes before using them', () => {
     const source = 'function walk(c){let bad=0;const f=()=>({text:t,kind:k});const top=p,b=c[p];messageRun(c,p,utf8);messageRun(c,p,utf8);}function scoLines(){}';
@@ -44,4 +44,13 @@ test('parsers preserve quoted Unicode and reject malformed or duplicate records'
     assert.throws(() => parseDisassembly('00000020\tMESSAGE\t"あ"\t82a0\n'));
     assert.throws(() => parseDisassembly('; page=0 x\n; page=0 x\n'));
     assert.throws(() => parseText('0\t20\tinvalid\t"a"\t61\n'));
+});
+
+test('offset instrumentation must not change any oracle event value', () => {
+    const events = [{at:32, kind:'text', text:'a'}, {br:true}, {page:true}];
+    assertSameOracleEvents(events.map(({at, ...e}) => e), events);
+    for (const changed of [{kind:'choice'}, {text:'b'}, {br:true}, {page:true}]) {
+        assert.throws(() => assertSameOracleEvents(events, [{...events[0], ...changed}, ...events.slice(1)]), /changed oracle events/);
+    }
+    assert.throws(() => assertSameOracleEvents(events, events.slice(1)), /changed oracle events/);
 });

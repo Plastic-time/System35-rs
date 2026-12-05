@@ -26,6 +26,14 @@ function compareEvents(actual, reference, extra, ranges = []) {
     }
 }
 
+// The offset-instrumented reader must emit the same events as the original one.
+function assertSameOracleEvents(originalEvents, offsetEvents) {
+    const values = events => events.map(e => [e.kind, e.text, e.page, e.br]);
+    if (JSON.stringify(values(originalEvents)) !== JSON.stringify(values(offsetEvents))) {
+        throw Error('offset instrumentation changed oracle events');
+    }
+}
+
 function instrumentOffsets(source) {
     const start = source.indexOf('function walk(');
     const end = source.indexOf('function scoLines(', start);
@@ -183,10 +191,7 @@ function main(args) {
                     compareEvents(actual, textPages.get(entry.link) || [], 0);
                     const originalEvents = reader.walk(sco);
                     const offsetEvents = offsetReader.walk(sco);
-                    const eventValues = events => events.map(e => [e.kind,e.text,e.page,e.br]);
-                    if (JSON.stringify(eventValues(originalEvents)) !== JSON.stringify(eventValues(offsetEvents))) {
-                        throw Error('offset instrumentation changed oracle events');
-                    }
+                    assertSameOracleEvents(originalEvents, offsetEvents);
                     const reference = offsetEvents.filter(event => event.text !== undefined)
                         .map(event => ({at:event.at, kind: event.kind, text: typeof event.text === 'string' ? event.text : new TextDecoder('shift_jis').decode(event.text)}));
                     const allowance = dataEvents.get(entry.link) || 0;
@@ -248,4 +253,4 @@ if (require.main === module) {
     try { console.log(JSON.stringify(main(process.argv.slice(2)), null, 2)); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = {compareEvents, collectNativeEvents, lines, parseDisassembly, parseText, instrumentOffsets};
+module.exports = {assertSameOracleEvents, compareEvents, collectNativeEvents, lines, parseDisassembly, parseText, instrumentOffsets};
