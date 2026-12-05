@@ -94,6 +94,14 @@ pub trait Host {
     }
     fn ticks(&self) -> u32;
     fn advance(&mut self, milliseconds: u32);
+    /// Y3's 60-Hz wait. Special values select whether input may end a wait.
+    /// Text-only hosts retain their immediate virtual-clock behavior.
+    fn wait(&mut self, frames: u16) -> Result<u16, ErrorKind> {
+        if !matches!(frames, 10000 | 10001) {
+            self.advance(1000 * u32::from(frames) / 60);
+        }
+        Ok(0)
+    }
     fn random(&mut self, upper: u16) -> u16;
     /// Override an environmental measurement at a timer-read instruction.
     fn timer(&mut self, _: Location, elapsed: u16) -> u16 {
@@ -107,9 +115,27 @@ pub trait Host {
     fn pointer(&mut self, _: Location) -> Result<[u16; 3], ErrorKind> {
         Err(ErrorKind::HostUnavailable("pointer input"))
     }
+    /// An outside-client sample leaves IM's destinations and v0 untouched.
+    fn pointer_sample(&mut self, location: Location) -> Result<PointerSample, ErrorKind> {
+        self.pointer(location).map(PointerSample::Position)
+    }
     fn key(&mut self, _: u16) -> Result<u16, ErrorKind> {
         Err(ErrorKind::HostUnavailable("key input"))
     }
+    /// A live host pumps events at input polls and may await the player.
+    /// Such polls are progress boundaries for the silent-loop budget.
+    fn live_input(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerSample {
+    /// Active window, pointer outside its client: retain x, y and v0.
+    Unchanged,
+    /// Inactive window: retain x and y, but clear v0.
+    Inactive,
+    Position([u16; 3]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +144,8 @@ pub enum GraphicResult {
     Done,
     /// Some drawing commands also return a word in variable zero.
     Value(u16),
+    /// A successful G load also updates the array selected by ZG.
+    ImageLoaded(u16),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -229,6 +257,7 @@ pub struct Vm {
     options: Vec<ChoiceOption>,
     waiting: Option<Location>,
     menu_closed: bool,
+    image_counter: Option<u16>,
     trace: Option<Trace>,
 }
 
@@ -259,6 +288,7 @@ impl Vm {
             options: Vec::new(),
             waiting: None,
             menu_closed: false,
+            image_counter: None,
             trace: None,
         })
     }
@@ -510,6 +540,9 @@ impl Vm {
                     return Err(ErrorKind::Unimplemented(opcode));
                 }
                 self.memory.write(0, host.key(mode)?)?;
+                if host.live_input() {
+                    self.steps_without_message = 0;
+                }
                 host.command(opcode, &[mode], None);
                 return Ok(true);
             }
@@ -561,10 +594,18 @@ impl Vm {
             }
             b"IM" => {
                 let location = self.trace.ok_or(ErrorKind::InvalidInstruction)?.location;
-                let [x, y, buttons] = host.pointer(location)?;
-                self.memory.write(reference(operands, 0)?, x)?;
-                self.memory.write(reference(operands, 1)?, y)?;
-                self.memory.write(0, buttons)?;
+                match host.pointer_sample(location)? {
+                    PointerSample::Position([x, y, buttons]) => {
+                        self.memory.write(reference(operands, 0)?, x)?;
+                        self.memory.write(reference(operands, 1)?, y)?;
+                        self.memory.write(0, buttons)?;
+                    }
+                    PointerSample::Inactive => self.memory.write(0, 0)?,
+                    PointerSample::Unchanged => {}
+                }
+                if host.live_input() {
+                    self.steps_without_message = 0;
+                }
                 return Ok(true);
             }
             b"ZZ\x01" => self.memory.write(reference(operands, 0)?, 1)?,
@@ -851,11 +892,12 @@ impl Vm {
                         return self.graphic(host, opcode, &[operation, value], None);
                     }
                     3 if value == 10000 || value == 10001 => {
-                        host.command(opcode, &[operation, value], None)
+                        host.command(opcode, &[operation, value], None);
+                        host.wait(value)?;
                     }
                     3 => {
-                        host.advance(1000 * u32::from(value) / 60);
-                        self.memory.write(0, 0)?;
+                        let input = host.wait(value)?;
+                        self.memory.write(0, input)?;
                     }
                     4 => self.memory.write(0, host.random(value))?,
                     _ => return Err(ErrorKind::Unimplemented(opcode)),
@@ -904,6 +946,7 @@ impl Vm {
                         .viewport(values[0], values[1], values[2], values[3]),
                     b"ZM" => self.text.font = values[0],
                     b"ZL" => self.text.line_spacing = values[0],
+                    b"ZG" => self.image_counter = (values[0] != u16::MAX).then_some(values[0]),
                     _ => {}
                 }
                 host.command(opcode, &values[..count], text);
@@ -922,6 +965,9 @@ impl Vm {
         text: Option<&[u8]>,
     ) -> Result<bool, ErrorKind> {
         let result = host.graphics(opcode, values, text)?;
+        if let (Some(reference), GraphicResult::ImageLoaded(id)) = (self.image_counter, result) {
+            self.memory.increment_base(reference, id)?;
+        }
         // PF/PW 0..3 (0x41CFCB) and CE (0x41C018) store the helper's word in
         // v0 whether or not anything is drawn; the uninterrupted result is 0.
         let returned = match result {

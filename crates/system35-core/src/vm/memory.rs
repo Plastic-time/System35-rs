@@ -115,6 +115,29 @@ impl Memory {
         })
     }
 
+    /// ZG resolves the descriptor's fixed base, without its dynamic index.
+    pub fn increment_base(&mut self, reference: u16, offset: u16) -> Result<(), ErrorKind> {
+        let alias = *self
+            .aliases
+            .get(usize::from(reference))
+            .ok_or(ErrorKind::Bounds("image counter reference"))?;
+        let (values, base) = match alias {
+            Some(alias) if !self.arrays[usize::from(alias.array)].is_empty() => (
+                &mut self.arrays[usize::from(alias.array)],
+                usize::from(alias.offset),
+            ),
+            _ => (&mut self.values, usize::from(reference)),
+        };
+        let at = base
+            .checked_add(usize::from(offset))
+            .ok_or(ErrorKind::Bounds("image counter"))?;
+        let value = values
+            .get_mut(at)
+            .ok_or(ErrorKind::Bounds("image counter"))?;
+        *value = value.wrapping_add(1);
+        Ok(())
+    }
+
     pub fn write(&mut self, index: u16, value: u16) -> Result<(), ErrorKind> {
         let (array, element) = self.address(index)?;
         match array {
@@ -207,5 +230,30 @@ impl Memory {
         let length = source.len();
         bytes[..length].copy_from_slice(source);
         self.set_string(destination, &bytes[..length])
+    }
+}
+
+#[cfg(test)]
+mod image_counter_tests {
+    use super::*;
+    #[test]
+    fn image_counter_uses_fixed_alias_offset_not_dynamic_index_and_wraps() {
+        let mut memory = Memory::new().unwrap();
+        memory.allocate(1, 10).unwrap();
+        memory.aliases[20] = Some(Alias {
+            base: 2,
+            offset: 3,
+            array: 1,
+        });
+        memory.values[2] = 5;
+        memory.arrays[1][5] = u16::MAX;
+        memory.increment_base(20, 2).unwrap();
+        assert_eq!(memory.arrays[1][5], 0);
+        assert_eq!(memory.arrays[1][10], 0);
+        assert!(memory.increment_base(20, 20).is_err());
+        memory.allocate(1, 0).unwrap();
+        memory.increment_base(20, 2).unwrap();
+        assert_eq!(memory.values[22], 1);
+        assert!(memory.increment_base(8191, 1).is_err());
     }
 }

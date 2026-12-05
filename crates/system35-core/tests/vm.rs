@@ -1,7 +1,9 @@
 use system35_core::sco::{
     BinaryOp, ExecutablePage, Expression, IntegerEncoding, Opcode, Page, Token, VariableEncoding,
 };
-use system35_core::vm::{ChoiceOption, ErrorKind, Event, GraphicResult, Host, TextDraw, Vm};
+use system35_core::vm::{
+    ChoiceOption, ErrorKind, Event, GraphicResult, Host, PointerSample, TextDraw, Vm,
+};
 
 #[derive(Default)]
 struct Clock(u32);
@@ -15,6 +17,176 @@ impl Host for Clock {
     }
     fn random(&mut self, _: u16) -> u16 {
         1
+    }
+}
+
+#[test]
+fn y3_uses_the_hosts_wait_result_and_mode_changes_preserve_v0() {
+    struct Wait {
+        clock: Clock,
+        calls: Vec<u16>,
+    }
+    impl Host for Wait {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            self.clock.ticks()
+        }
+        fn advance(&mut self, ms: u32) {
+            self.clock.advance(ms);
+        }
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn wait(&mut self, value: u16) -> Result<u16, ErrorKind> {
+            self.calls.push(value);
+            Ok(32)
+        }
+    }
+    let bytes = page(
+        0,
+        b"!\x80\x49\x7fY\x43\x7f\x27\x10\x7f!\x81\x80\x7fY\x43\x7f\x41\x7fZZ\0",
+    );
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(50).unwrap();
+    let mut host = Wait {
+        clock: Clock::default(),
+        calls: Vec::new(),
+    };
+    while vm.step(&page, &mut host).unwrap() != Event::Halt {}
+    assert_eq!(host.calls, [10000, 1]);
+    assert_eq!(vm.variable(1).unwrap(), 9);
+    assert_eq!(vm.variable(0).unwrap(), 32);
+}
+
+#[test]
+fn zg_counts_successful_image_loads_without_changing_v0() {
+    struct Images;
+    impl Host for Images {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            0
+        }
+        fn advance(&mut self, _: u32) {}
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn graphics(
+            &mut self,
+            op: Opcode,
+            values: &[u16],
+            _: Option<&[u8]>,
+        ) -> Result<GraphicResult, ErrorKind> {
+            Ok(if op.bytes() == b"G\0" && values == [3] {
+                GraphicResult::ImageLoaded(3)
+            } else {
+                GraphicResult::Done
+            })
+        }
+    }
+    // Base v10: only successful image 3 increments v13; image 4 is missing.
+    let bytes = page(
+        0,
+        b"!\x80\x47\x7fZG\x8a\x7fG\0\x43\x7fG\0\x43\x7fG\0\x44\x7fZZ\0",
+    );
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(50).unwrap();
+    while vm.step(&page, &mut Images).unwrap() != Event::Halt {}
+    assert_eq!(vm.variable(0).unwrap(), 7);
+    assert_eq!(vm.variable(13).unwrap(), 2);
+    assert_eq!(vm.variable(14).unwrap(), 0);
+}
+
+#[test]
+fn im_distinguishes_outside_inactive_and_inside_samples() {
+    struct Pointer(PointerSample);
+    impl Host for Pointer {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            0
+        }
+        fn advance(&mut self, _: u32) {}
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn pointer_sample(
+            &mut self,
+            _: system35_core::vm::Location,
+        ) -> Result<PointerSample, ErrorKind> {
+            Ok(self.0)
+        }
+    }
+    for (sample, expected) in [
+        (PointerSample::Unchanged, [7, 8, 9]),
+        (PointerSample::Inactive, [0, 8, 9]),
+        (PointerSample::Position([30, 40, 48]), [48, 30, 40]),
+    ] {
+        let bytes = page(
+            0,
+            b"!\x80\x47\x7f!\x81\x48\x7f!\x82\x49\x7fIM\x81\x7f\x82\x7fZZ\0",
+        );
+        let page = ExecutablePage::decode(&bytes).unwrap();
+        let mut vm = Vm::new(20).unwrap();
+        while vm.step(&page, &mut Pointer(sample)).unwrap() != Event::Halt {}
+        assert_eq!(
+            [
+                vm.variable(0).unwrap(),
+                vm.variable(1).unwrap(),
+                vm.variable(2).unwrap()
+            ],
+            expected
+        );
+    }
+}
+
+#[test]
+fn live_input_polls_allow_waiting_but_headless_polls_keep_the_silent_loop_limit() {
+    struct Pointer {
+        live: bool,
+        polls: usize,
+    }
+    impl Host for Pointer {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            0
+        }
+        fn advance(&mut self, _: u32) {}
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn pointer_sample(
+            &mut self,
+            _: system35_core::vm::Location,
+        ) -> Result<PointerSample, ErrorKind> {
+            self.polls += 1;
+            if self.polls == 10 {
+                Err(ErrorKind::HostUnavailable("input ended"))
+            } else {
+                Ok(PointerSample::Unchanged)
+            }
+        }
+        fn live_input(&self) -> bool {
+            self.live
+        }
+    }
+    let bytes = page(0, b"IM\x81\x7f\x82\x7f@\x20\0\0\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    for live in [false, true] {
+        let mut vm = Vm::new(3).unwrap();
+        let mut host = Pointer { live, polls: 0 };
+        let error = loop {
+            if let Err(error) = vm.step(&page, &mut host) {
+                break error;
+            }
+        };
+        assert_eq!(
+            error.kind,
+            if live {
+                ErrorKind::HostUnavailable("input ended")
+            } else {
+                ErrorKind::StepLimit(3)
+            }
+        );
+        assert_eq!(host.polls, if live { 10 } else { 2 });
     }
 }
 

@@ -172,7 +172,8 @@ implemented scenario control flow.
 | `EC`, `EE`, `EG`, `ES` | `0x41C260`. | Evaluate dynamic argument shapes; omit graphics effects. |
 | `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. PF0..3 and PW0..3 write v0=0, the uninterrupted fade result. |
 | `SP`, `SS` | `0x414C42`, `0x414F4B`. | Evaluate audio arguments; omit playback. |
-| `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZG`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`; ZG binds an input reference through `0x4233B0` without writing a value. | Keep text font/spacing where used; omit colors, diagnostics, rasterization and input bindings. Fast text conversion still applies. |
+| `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`. | Keep text font/spacing where used; omit colors, diagnostics and rasterization. Fast text conversion still applies. |
+| `ZG` | `0x4233B0` stores a reference, not an input binding. After a successful G entry lookup, `0x42373D` increments word `[base + image_id]` through `0x423D2D`. | Retain the binding. A graphics host reports successful loads; the text-only host does not load images. |
 | `QD` | `0x423080`, variable writer `0x41A5C3`, strings `0x41DE18`, arrays `0x423DED`. | Snapshot the VM's variable, descriptor, array and string banks in a run-local slot before writing v0=1. No disk access. Full checkpoint loading remains incomplete. |
 | `LP` | `0x422ECF` and `0x41A65B`. | A missing slot writes v0=255 without changing the destination. An existing slot restores the requested bank range and then writes v0=0. |
 | `QP` | `0x4231C3` and `0x41A6DD`. | A missing slot writes v0=255. An existing slot copies the requested live range into that slot, updates its virtual modification time, then writes v0=1. |
@@ -189,6 +190,25 @@ Button masks use the native values (16 left, 32 right). An unmatched IM
 returns `HostUnavailable`. The terminal has no built-in game identity,
 coordinates or page offsets. All supplied IM results count as stubs.
 The [game inventory](../games/kichikuou-rance.md) describes its input fixture.
+
+**Observed input states:** IM at `0x41CB82` leaves x/y/v0 unchanged
+when an active window's pointer is outside the client. Inactive input
+leaves x/y unchanged and clears v0. `Host::pointer_sample` distinguishes
+these from a sampled position; its default preserves the existing
+`Host::pointer` interface. Live hosts pump events at input polls. Those
+polls reset the silent-loop budget so a player may leave a title or map
+idle. Headless hosts retain the instruction limit.
+
+**Observed image counters:** ZG's reference is resolved to the descriptor's
+fixed bank and offset, without adding its dynamic index. A missing array
+falls back to the scalar bank. Successful loads increment a u16 counter
+with wrapping; missing links and image zero do not increment it. The host
+reports allocation bounds instead of reproducing unchecked native writes.
+
+The desktop host uses real ticks and implements Y3 through `Host::wait`.
+The default wait still advances the virtual clock immediately. Special
+values 10000/10001 are passed to the host without writing v0. See
+[desktop input](desktop.md) and [drawing time](time.md).
 
 **Observed desktop-result consumers:** on the covered startup paths, ZZ3 at
 link 11 `0x100B` writes v1/v2/v3. Width v1 has no CALI read before
