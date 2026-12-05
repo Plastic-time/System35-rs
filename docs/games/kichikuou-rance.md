@@ -230,11 +230,11 @@ Those sequences match the native RGB frames. Timing granularity and
 scheduling differences are recorded independently of pixel agreement.
 
 With a real clock and no timer overrides, startup benchmark numbers can
-differ. A measured run displayed GAspec 3 and CPUspec 95; its unhovered
-title differed from the timer-1 reference in 160 pixels within the two
-numeric fields. Other title pixels agreed. The no-input-file mouse route
-continued to the same map frame. These measured values are not fixed
-defaults or a claim of equivalent benchmark execution cost.
+differ. In a measured run, the unhovered title differed from the timer-1
+reference only in its two numeric fields. Other title pixels agreed.
+The no-input-file mouse route continued to the same map frame. These
+measurements are environment-dependent, not fixed defaults or a claim
+of equivalent benchmark execution cost.
 
 See [window/input semantics](../formats/desktop.md) and
 [drawing/wait timing](../formats/time.md). Audio, persistent saves,
