@@ -155,6 +155,31 @@ mod tests {
     }
 
     #[test]
+    fn saved_arrays_end_after_n_words_without_dc_padding() {
+        let mut live = Memory::new().unwrap();
+        live.allocate(1, 4).unwrap();
+        live.aliases[2] = Some(Alias {
+            base: 1,
+            offset: 1,
+            array: 1,
+        });
+        let mut saved = Save {
+            slot: 0,
+            memory: live.snapshot().unwrap(),
+            modified: timestamp(0),
+        };
+        // The file side seeks one byte into the 8-byte array record.
+        assert!(saved.transfer(&mut live, 2, 7, true).unwrap());
+        assert!(saved.transfer(&mut live, 2, 7, false).unwrap());
+        for write in [true, false] {
+            assert!(matches!(
+                saved.transfer(&mut live, 2, 8, write),
+                Err(ErrorKind::Bounds("save word span"))
+            ));
+        }
+    }
+
+    #[test]
     fn absent_saved_arrays_leave_live_words_untouched() {
         let mut live = Memory::new().unwrap();
         let mut saved = Save {

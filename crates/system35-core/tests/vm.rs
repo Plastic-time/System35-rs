@@ -566,6 +566,35 @@ fn partial_save_writes_do_not_create_a_missing_slot() {
 }
 
 #[test]
+fn a_second_full_save_replaces_the_slot_contents() {
+    let body = b"!\x8a\x47\x7fQD\x41\x7f!\x8a\x49\x7fQD\x41\x7f!\x8a\x43\x7f\
+        LP\x41\x7f\x8a\x7f\x41\x7fZZ\0";
+    let mut vm = Vm::new(100).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(0).unwrap(), 0);
+    assert_eq!(vm.variable(10).unwrap(), 9, "LP reads the later QD");
+}
+
+#[test]
+fn partial_writes_refresh_the_slot_time_reported_by_lt() {
+    let bytes = page(
+        0,
+        b"QD\x41\x7fQP\x41\x7f\x8a\x7f\x41\x7fLT\x41\x7f\x94\x7fZZ\0",
+    );
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut clock = Clock::default();
+    assert!(matches!(
+        vm.step(&decoded, &mut clock).unwrap(),
+        Event::Continue
+    ));
+    clock.0 = 61_000;
+    while !matches!(vm.step(&decoded, &mut clock).unwrap(), Event::Halt) {}
+    let date: Vec<_> = (20..26).map(|i| vm.variable(i).unwrap()).collect();
+    assert_eq!(date, [2000, 1, 1, 0, 1, 1]);
+}
+
+#[test]
 fn a_saved_slot_restores_words_and_normalizes_zero_and_large_slot_numbers() {
     for (saved, queried) in [(0x40, 0x41), (0x5a, 0x5b)] {
         let mut body = b"!\x8a\x47\x7fQD".to_vec();
