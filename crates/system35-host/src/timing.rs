@@ -396,6 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn unknown_ce_effects_notice_and_return_zero_without_copying_or_waiting() {
+        for effect in [0, 5, u16::MAX] {
+            let mut scene = scene();
+            command(&mut scene, b"CF", &[0, 0, 2, 4, 10]);
+            let before = scene.frame().unwrap().indices;
+            let mut host = Clock::default();
+            let args = [0, 0, 2, 4, 4, 0, effect, 0, 1];
+            assert_eq!(
+                scene.animate(opcode(b"CE"), &args, &mut host).unwrap(),
+                GraphicResult::Value(0)
+            );
+            assert_eq!(scene.frame().unwrap().indices, before);
+            assert_eq!((host.frames.len(), host.polls), (0, 0));
+            assert_eq!(
+                scene
+                    .command(opcode(b"CE"), &args, |_| panic!("no load"))
+                    .unwrap(),
+                GraphicResult::Value(0)
+            );
+            assert_eq!(scene.frame().unwrap().indices, before);
+        }
+    }
+
+    #[test]
     fn vertical_slides_grow_by_four_without_an_imposed_clock_delay() {
         let source = Rect::new(10, 20, 3, 5);
         let up = RevealSchedule::new(1, source, 30, 40).unwrap();

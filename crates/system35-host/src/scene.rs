@@ -197,6 +197,10 @@ impl Scene {
                 Ok(GraphicResult::Value(0))
             }
             (b"CE", &[sx, sy, w, h, dx, dy, effect, _, interrupt]) => {
+                if !(1..=4).contains(&effect) {
+                    eprintln!("notice: CE effect {effect} is unavailable in this runtime");
+                    return Ok(GraphicResult::Value(0));
+                }
                 let schedule =
                     RevealSchedule::new(effect, rect(sx, sy, w, h), i32::from(dx), i32::from(dy))?;
                 let start = host.ticks();
@@ -328,6 +332,10 @@ impl Scene {
                 let _ = effect;
                 self.surface
                     .copy(source, i32::from(dx), i32::from(dy), None)?;
+                return Ok(GraphicResult::Value(0));
+            }
+            (b"CE", &[_, _, _, _, _, _, effect, _, _]) => {
+                eprintln!("notice: CE effect {effect} is unavailable in this runtime");
                 return Ok(GraphicResult::Value(0));
             }
             (b"EC", &[0]) => self.surface.fill(self.viewport, self.color(0)?),
