@@ -94,7 +94,8 @@ impl Scene {
             choice_background: 0,
             text_size: 16,
             choice_size: 16,
-            erase_after_menu: false,
+            // dword_4383A4 starts at 1; ZE 0 turns the clear off.
+            erase_after_menu: true,
             font_face: "MS PGothic".to_owned(),
             font: None,
             missing_images: Vec::new(),

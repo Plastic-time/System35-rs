@@ -285,6 +285,21 @@ fn nonoverlapping_animated_copy_endpoints_match_each_native_direction() {
 }
 
 #[test]
+fn closing_a_menu_clears_the_message_window_until_ze_zero() {
+    let mut scene = Scene::with_palette(palette()).unwrap();
+    command(&mut scene, b"ZC", &[6, 18]);
+    command(&mut scene, b"B\x03", &[1, 16, 16, 4, 3, 0]);
+    command(&mut scene, b"B\x04", &[1, 0, 0, 0, 1, 0]);
+    command(&mut scene, b"CF", &[16, 16, 4, 3, 7]);
+    scene.menu_closed().unwrap();
+    assert_eq!(scene.surface().pixels()[16 * 640 + 16], 18);
+    command(&mut scene, b"CF", &[16, 16, 4, 3, 7]);
+    command(&mut scene, b"ZE", &[0]);
+    scene.menu_closed().unwrap();
+    assert_eq!(scene.surface().pixels()[16 * 640 + 16], 7);
+}
+
+#[test]
 fn message_windows_preserve_or_fill_the_interior_and_draw_seven_native_outlines() {
     let mut scene = Scene::with_palette(palette()).unwrap();
     command(&mut scene, b"CF", &[0, 0, 50, 50, 7]);

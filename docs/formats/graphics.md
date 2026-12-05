@@ -96,7 +96,9 @@ background (`0x421487`).
 argument preserves its interior. R resets to that window after the bottom
 edge. ZC selectors 1..6 set message text, choice text, choice frame, choice
 background, message frame and message background colours. ZM and ZS select
-message and option font sizes. ZE controls message clearing after a menu.
+message and option font sizes. ZE (`0x421F00`) sets the flag at
+`0x4383A4` that clears the message window when a menu closes (`0x422061`).
+The flag starts at 1, so menus clear the window until `ZE 0`.
 
 **Observed:** choice drawing at `0x422081` uses option height `ZS+4`.
 The dynamic bottom is `top + option_count * (ZS+4)`. It saves the previous
