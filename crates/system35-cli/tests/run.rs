@@ -201,7 +201,9 @@ fn pointer_input_is_supplied_by_the_caller_and_reused_on_a_second_visit() {
     );
     let output = run(&fixture.0, &[]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("host unavailable: pointer input"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(
+        "host unavailable: pointer input; add a line \"0:0x20 x,y,buttons\" to an --input file"
+    ));
     fs::write(&input, "\u{feff}0:0x20 17,23,32\r\n").unwrap();
     let output = run(
         &fixture.0,

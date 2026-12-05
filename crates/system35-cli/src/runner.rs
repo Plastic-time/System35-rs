@@ -7,7 +7,7 @@ use std::path::Path;
 use encoding_rs::{Encoding, SHIFT_JIS};
 use system35_core::ald::ArchiveSet;
 use system35_core::sco::{ExecutablePage, Opcode, expand_message};
-use system35_core::vm::{DEFAULT_STEP_LIMIT, Event, Host, Location, TraceKind, Vm};
+use system35_core::vm::{DEFAULT_STEP_LIMIT, ErrorKind, Event, Host, Location, TraceKind, Vm};
 
 use crate::Result;
 
@@ -331,7 +331,17 @@ fn execute(
                     instruction.location.page, instruction.location.offset
                 );
             }
-            match event? {
+            let event = match event {
+                Err(error) if error.kind == ErrorKind::HostUnavailable("pointer input") => {
+                    return Err(format!(
+                        "{error}; add a line \"{}:0x{:x} x,y,buttons\" to an --input file",
+                        error.location.page, error.location.offset
+                    )
+                    .into());
+                }
+                event => event?,
+            };
+            match event {
                 Event::Continue => {}
                 Event::Halt => return Ok(0),
                 Event::Message {
