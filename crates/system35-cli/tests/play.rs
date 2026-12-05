@@ -134,10 +134,24 @@ fn game_with_body(body: &[u8]) -> Cleanup {
 #[cfg(windows)]
 #[test]
 fn play_requires_a_matching_runtime_before_opening_the_window() {
-    if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
-        eprintln!("SKIP runtime startup regression: isolated testing build is required");
+    if !cfg!(feature = "testing") {
+        eprintln!("SKIP runtime startup regression: testing build is required");
         return;
     }
+    // A window on this refused desktop fails with a desktop error, so only a
+    // runtime check made before the window can produce the runtime errors.
+    let play = |path: &Path, args: &[&str]| {
+        Command::new(
+            std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+        )
+        .arg("play")
+        .arg(path)
+        .args(args)
+        .env("SYSTEM35_TEST_DESKTOP", "Default")
+        .output()
+        .unwrap()
+    };
     let cleanup = game();
     let directory = &cleanup.0;
     for invalid in [false, true] {
@@ -151,7 +165,7 @@ fn play_requires_a_matching_runtime_before_opening_the_window() {
         );
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("--runtime"), "{error}");
-        assert!(!error.contains("OpenDesktop"), "{error}");
+        assert!(!error.contains("SYSTEM35_TEST_DESKTOP"), "{error}");
     }
     let wrong = directory.join("SYSTEM35.EXE");
     let output = play(directory, &["--runtime", wrong.to_str().unwrap()]);
