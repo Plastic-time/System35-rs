@@ -1,15 +1,20 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(windows)]
+use std::{fs, path::PathBuf};
 
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
 
 #[path = "../../system35-core/tests/support/mod.rs"]
+#[cfg(windows)]
 mod support;
 
+#[cfg(windows)]
 struct Fixture(PathBuf);
+#[cfg(windows)]
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -53,6 +58,7 @@ impl Fixture {
         .unwrap();
     }
 }
+#[cfg(windows)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
@@ -107,7 +113,7 @@ fn headless_render_executes_the_vm_and_preserves_an_existing_output() {
     }
     let fixture = Fixture::new();
     fixture.graphics();
-    let mut body=b"WW\x48\x7f\x44\x7f\x48\x7fWV\x40\x7f\x40\x7f\x48\x7f\x44\x7fCF\x40\x7f\x40\x7f\x48\x7f\x44\x7f\x43\x7fG\0\x41\x7f".to_vec();
+    let mut body=b"WW\x48\x7f\x44\x7f\x48\x7fWV\x40\x7f\x40\x7f\x48\x7f\x44\x7fCF\x40\x7f\x40\x7f\x48\x7f\x44\x7f\x4f\x7fG\0\x41\x7f".to_vec();
     let at = format!("pc:0:0x{:x}", 32 + body.len());
     body.extend(b"ZZ\0");
     fixture.scenario(&body);
@@ -129,7 +135,7 @@ fn headless_render_executes_the_vm_and_preserves_an_existing_output() {
     let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
     decoder.next_frame(&mut pixels).unwrap();
     assert_eq!(pixels[10], 18);
-    assert_eq!(pixels.iter().filter(|&&n| n == 3).count(), 31);
+    assert_eq!(pixels.iter().filter(|&&n| n == 15).count(), 31);
     let before = fs::read(&out).unwrap();
     let output = render(&fixture.0, &["--at", &at, "--out", out.to_str().unwrap()]);
     assert!(!output.status.success());
@@ -335,4 +341,10 @@ fn both_japanese_sets_pin_twelve_indexed_and_rgba_frames() {
         }
         eprintln!("render regression set{set}: 6 indexed/RGBA frame hashes");
     }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn real_render_regression_requires_the_native_rasterizer() {
+    eprintln!("SKIP real render regression: Windows GDI is unavailable");
 }

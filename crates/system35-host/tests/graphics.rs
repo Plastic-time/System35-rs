@@ -50,6 +50,36 @@ fn image() -> IndexedImage {
     }
 }
 
+fn palette() -> [[u8; 3]; 256] {
+    std::array::from_fn(|index| {
+        [
+            index as u8,
+            (index as u8).wrapping_mul(37),
+            (index as u8).wrapping_mul(73),
+        ]
+    })
+}
+
+#[test]
+fn gdi_primitive_colours_follow_the_active_colour_table_and_duplicate_rgb_entries() {
+    let mut colors = palette();
+    for index in [15, 246, 255] {
+        colors[index] = [255; 3];
+    }
+    let mut scene = Scene::with_palette(colors).unwrap();
+    command(&mut scene, b"CF", &[0, 0, 1, 1, 255]);
+    assert_eq!(scene.surface().pixels()[0], 15);
+    command(&mut scene, b"PF\x01", &[1]);
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    command(&mut scene, b"CF", &[0, 0, 1, 1, 255]);
+    assert_eq!(scene.surface().pixels()[0], 0);
+    command(&mut scene, b"PF\0", &[1]);
+    command(&mut scene, b"CF", &[0, 0, 1, 1, 255]);
+    assert_eq!(scene.surface().pixels()[0], 15);
+}
+
 #[test]
 fn surface_dimensions_and_real_storage_are_bounded_before_allocation() {
     for (w, h) in [
@@ -221,7 +251,7 @@ fn missing_links_are_a_reported_native_noop_but_decode_errors_propagate() {
 #[test]
 fn nonoverlapping_animated_copy_endpoints_match_each_native_direction() {
     for effect in 1..=4 {
-        let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+        let mut scene = Scene::with_palette(palette()).unwrap();
         command(&mut scene, b"CF", &[20, 10, 4, 3, 42]);
         assert_eq!(
             command(&mut scene, b"CE", &[20, 10, 4, 3, 30, 10, effect, 0, 0]),
@@ -243,7 +273,7 @@ fn nonoverlapping_animated_copy_endpoints_match_each_native_direction() {
 
 #[test]
 fn message_windows_preserve_or_fill_the_interior_and_draw_seven_native_outlines() {
-    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    let mut scene = Scene::with_palette(palette()).unwrap();
     command(&mut scene, b"CF", &[0, 0, 50, 50, 7]);
     command(&mut scene, b"ZC", &[5, 22]);
     command(&mut scene, b"ZC", &[6, 18]);
@@ -263,8 +293,9 @@ fn message_windows_preserve_or_fill_the_interior_and_draw_seven_native_outlines(
     }
     command(&mut scene, b"Y", &[1, 0]);
     assert_eq!(scene.surface().pixels()[16 * 640 + 16], 18);
-    command(&mut scene, b"B\x04", &[1, 1, 0, 0, 0, 1]);
+    command(&mut scene, b"B\x04", &[1, 0, 0, 0, 0, 1]);
     assert_eq!(scene.surface().pixels()[16 * 640 + 16], 7);
+    assert_eq!(scene.surface().pixels()[16 * 640 + 9], 7);
     assert!(
         scene
             .command(op(b"B\x03"), &[0, 0, 0, 1, 1, 0], |_| Ok(None))

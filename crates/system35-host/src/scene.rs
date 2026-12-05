@@ -35,6 +35,7 @@ pub struct Scene {
     viewport: Rect,
     logical: Palette,
     displayed: Palette,
+    dib_palette: Palette,
     frozen: bool,
     palette_control: u16,
     next_position: Option<(bool, i32, i32)>,
@@ -71,6 +72,7 @@ impl Scene {
             viewport: Rect::new(0, 0, 640, 400),
             logical: palette,
             displayed: palette,
+            dib_palette: palette,
             frozen: false,
             palette_control: 7,
             next_position: None,
@@ -188,11 +190,12 @@ impl Scene {
                 } else {
                     fade_step(&self.displayed, &target, 8)?
                 };
+                self.dib_palette = self.displayed;
                 self.frozen = *variant & 1 != 0;
                 return Ok(GraphicResult::Value(0));
             }
-            (b"CF", &[x, y, w, h, c]) => self.surface.fill(rect(x, y, w, h), color(c)),
-            (b"CB", &[x, y, w, h, c]) => self.surface.border(rect(x, y, w, h), color(c)),
+            (b"CF", &[x, y, w, h, c]) => self.surface.fill(rect(x, y, w, h), self.color(c)?),
+            (b"CB", &[x, y, w, h, c]) => self.surface.border(rect(x, y, w, h), self.color(c)?),
             (b"CC", &[sx, sy, w, h, dx, dy]) => {
                 self.surface
                     .copy(rect(sx, sy, w, h), i32::from(dx), i32::from(dy), None)?
@@ -214,7 +217,7 @@ impl Scene {
                     .copy(source, i32::from(dx), i32::from(dy), None)?;
                 return Ok(GraphicResult::Value(0));
             }
-            (b"EC", &[0]) => self.surface.fill(self.viewport, 0),
+            (b"EC", &[0]) => self.surface.fill(self.viewport, self.color(0)?),
             (b"B\x01", &[slot, x, y, w, h, save]) => {
                 *window(&mut self.choice_windows, slot)? = Window {
                     rect: rect(x, y, w, h),
@@ -298,6 +301,7 @@ impl Scene {
                 {
                     let rgb = image.palette[index];
                     self.logical[index] = [rgb.red, rgb.green, rgb.blue];
+                    self.dib_palette[index] = self.logical[index];
                 }
             }
             if !self.frozen {
@@ -337,6 +341,7 @@ impl Scene {
     }
 
     fn paint(&mut self, x: i32, y: i32, size: u16, color: u8, bytes: &[u8]) -> Result<(), Error> {
+        let color = self.color(u16::from(color))?;
         if self.font.is_none() {
             self.font = Some(font::Font::with_face(&self.font_face)?);
         }
@@ -346,7 +351,7 @@ impl Scene {
             &mut self.surface.pixels[..width as usize * height as usize],
             width,
             height,
-            &self.displayed,
+            &self.dib_palette,
             x,
             y,
             size,
@@ -358,8 +363,10 @@ impl Scene {
 
     pub fn clear_message(&mut self, fill: bool) -> Result<(), Error> {
         if fill {
-            self.surface
-                .fill(self.message.rect, color(u16::from(self.text_background)));
+            self.surface.fill(
+                self.message.rect,
+                self.color(u16::from(self.text_background))?,
+            );
         }
         if self.message.border {
             self.window_border(self.message.rect, self.text_border, self.text_background)?;
@@ -380,7 +387,7 @@ impl Scene {
         self.save(saved)?;
         self.menu_region = Some(saved);
         self.surface
-            .fill(region, color(u16::from(self.choice_background)));
+            .fill(region, self.color(u16::from(self.choice_background))?);
         if self.choice.border {
             self.window_border(region, self.choice_border, self.choice_background)?;
         }
@@ -410,7 +417,7 @@ impl Scene {
                 self.choice.rect.width + 2,
                 u32::from(self.choice_size) + 5,
             ),
-            color(u16::from(self.choice_border)),
+            self.color(u16::from(self.choice_border))?,
         );
         self.surface.border(
             Rect::new(
@@ -419,7 +426,7 @@ impl Scene {
                 self.choice.rect.width,
                 u32::from(self.choice_size) + 3,
             ),
-            color(u16::from(self.choice_border)),
+            self.color(u16::from(self.choice_border))?,
         );
         Ok(())
     }
@@ -454,7 +461,7 @@ impl Scene {
                 rect.width + 2 * distance as u32,
                 rect.height + 2 * distance as u32,
             );
-            self.surface.border(outside, color(u16::from(index)));
+            self.surface.border(outside, self.color(u16::from(index))?);
         }
         Ok(())
     }
@@ -465,6 +472,18 @@ impl Scene {
     fn restore(&mut self, rect: Rect) -> Result<(), Error> {
         transfer(&self.saved, &mut self.surface, rect)
     }
+
+    fn color(&self, value: u16) -> Result<u8, Error> {
+        let index = if value as u8 == 255 { 246 } else { value as u8 };
+        let rgb = self.displayed[usize::from(index)];
+        self.dib_palette
+            .iter()
+            .position(|color| *color == rgb)
+            .map(|index| index as u8)
+            .ok_or(Error::Unsupported(
+                "palette translation without an exact colour",
+            ))
+    }
 }
 
 fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
@@ -474,9 +493,6 @@ fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
         u32::from(width),
         u32::from(height),
     )
-}
-fn color(value: u16) -> u8 {
-    if value as u8 == 255 { 246 } else { value as u8 }
 }
 fn window(windows: &mut [Window; 100], slot: u16) -> Result<&mut Window, Error> {
     windows

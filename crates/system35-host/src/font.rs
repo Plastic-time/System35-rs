@@ -493,11 +493,15 @@ mod gdi {
             let palette = Palette {
                 version: 0x300,
                 count: 256,
-                entries: colors.map(|[red, green, blue]| PALETTEENTRY {
-                    peRed: red,
-                    peGreen: green,
-                    peBlue: blue,
-                    peFlags: PC_NOCOLLAPSE as u8,
+                entries: std::array::from_fn(|index| PALETTEENTRY {
+                    peRed: colors[index][0],
+                    peGreen: colors[index][1],
+                    peBlue: colors[index][2],
+                    peFlags: if (10..=246).contains(&index) {
+                        PC_NOCOLLAPSE as u8
+                    } else {
+                        0
+                    },
                 }),
             };
             surface.palette =
@@ -709,6 +713,62 @@ mod gdi {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn palette_flags_keep_the_native_reserved_ranges() {
+            struct Dc(HDC);
+            impl Drop for Dc {
+                fn drop(&mut self) {
+                    unsafe {
+                        DeleteDC(self.0);
+                    }
+                }
+            }
+            let dc = Dc(unsafe { CreateCompatibleDC(null_mut()) });
+            assert!(!dc.0.is_null());
+            let surface = Surface::new(dc.0, 8, 1, &[[0; 3]; 256]).unwrap();
+            let mut entries = [PALETTEENTRY::default(); 256];
+            assert_eq!(
+                unsafe {
+                    windows_sys::Win32::Graphics::Gdi::GetPaletteEntries(
+                        surface.palette,
+                        0,
+                        256,
+                        entries.as_mut_ptr(),
+                    )
+                },
+                256
+            );
+            for (index, entry) in entries.iter().enumerate() {
+                assert_eq!(
+                    entry.peFlags,
+                    if (10..=246).contains(&index) { 4 } else { 0 },
+                    "index {index}"
+                );
+            }
+            drop(surface);
+            let mut colors = [[0; 3]; 256];
+            for index in [15, 246, 255] {
+                colors[index] = [255; 3];
+            }
+            let surface = Surface::new(dc.0, 8, 1, &colors).unwrap();
+            let brush = unsafe { windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(0x0100_00f6) };
+            assert!(!brush.is_null());
+            let rect = windows_sys::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 1,
+            };
+            let filled = unsafe { windows_sys::Win32::Graphics::Gdi::FillRect(dc.0, &rect, brush) };
+            unsafe {
+                DeleteObject(brush);
+            }
+            assert_ne!(filled, 0);
+            let mut pixels = [0; 8];
+            surface.read(&mut pixels, 8, 1).unwrap();
+            assert_eq!(pixels, [15; 8]);
+        }
 
         #[test]
         fn missing_named_font_is_reported_before_gdi_can_substitute_it() {
