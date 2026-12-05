@@ -50,6 +50,33 @@ fn image() -> IndexedImage {
     }
 }
 
+#[test]
+fn successful_g_reports_its_image_id_but_zero_and_missing_links_do_not() {
+    let mut scene = Scene::new().unwrap();
+    assert_eq!(
+        scene
+            .command(op(b"G\0"), &[7], |_| Ok(Some(image())))
+            .unwrap(),
+        GraphicResult::ImageLoaded(7)
+    );
+    assert_eq!(
+        scene
+            .command(op(b"G\x01"), &[8, 18], |_| Ok(Some(image())))
+            .unwrap(),
+        GraphicResult::ImageLoaded(8)
+    );
+    assert_eq!(
+        scene.command(op(b"G\0"), &[9], |_| Ok(None)).unwrap(),
+        GraphicResult::Done
+    );
+    assert_eq!(
+        scene
+            .command(op(b"G\0"), &[0], |_| panic!("zero must not load"))
+            .unwrap(),
+        GraphicResult::Done
+    );
+}
+
 fn palette() -> [[u8; 3]; 256] {
     std::array::from_fn(|index| {
         [

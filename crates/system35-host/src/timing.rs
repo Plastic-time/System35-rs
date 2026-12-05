@@ -375,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn vertical_reveals_poll_and_return_interrupts_before_the_final_copy() {
+        for effect in [1, 2] {
+            let mut scene = scene();
+            command(&mut scene, b"CF", &[0, 0, 2, 4, 10]);
+            let mut host = Clock {
+                break_poll: Some(1),
+                ..Clock::default()
+            };
+            assert_eq!(
+                scene
+                    .animate(opcode(b"CE"), &[0, 0, 2, 4, 4, 0, effect, 0, 1], &mut host)
+                    .unwrap(),
+                GraphicResult::Value(0x60)
+            );
+            assert_eq!(host.polls, 1);
+            assert_eq!(host.frames.len(), 1);
+            assert_eq!(scene.frame().unwrap().indices[4], 0);
+        }
+    }
+
+    #[test]
     fn vertical_slides_grow_by_four_without_an_imposed_clock_delay() {
         let source = Rect::new(10, 20, 3, 5);
         let up = RevealSchedule::new(1, source, 30, 40).unwrap();
