@@ -5,10 +5,11 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M1 done; M2 in progress. The CLI lists and extracts ALD archive
-sets, disassembles SCO pages and prints static text. The VM runs the opening
+**Status:** M2 done; M3 next. The CLI lists and extracts ALD archive sets,
+disassembles SCO pages and prints static text. The VM runs the opening
 scenario in story order, combines dynamic text and accepts numbered choices.
-Both Japanese sets reach the first menu and one subsequent turn. Graphics,
+Bitmap menus take pointer input from a caller-supplied file. Both Japanese
+sets reach the first menu and one subsequent turn. Graphics,
 audio, persistent saves and a complete playthrough remain incomplete.
 See [Milestones](#milestones).
 
@@ -28,7 +29,7 @@ Host crates for windows, rendering and audio arrive with milestone M3.
 
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
-3. **M2 text VM**: run a scenario in the terminal, print lines, take choices.
+3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics**: PMS/QNT/VSP images, sprites, text window, fonts.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
 6. **M5 saves, menus, settings.**
