@@ -265,6 +265,14 @@ fn choice_eof_and_answer_exhaustion_have_distinct_exit_codes() {
 }
 
 #[test]
+fn key_waits_answer_confirm_and_polls_answer_no_keys() {
+    let fixture = Fixture::new(&[b"IK\0H\0\x80\x7fRIK\x01H\0\x80\x7fRIK\x02H\0\x80\x7fRIK\x03H\0\x80\x7fRIK\x06H\0\x80\x7fZZ\0"]);
+    let output = run(&fixture.0, &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "１６\n１６\n０\n０\n０\n".as_bytes());
+}
+
+#[test]
 fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
     let Some(root) = std::env::var_os("SYSTEM35_SAMPLES") else {
         eprintln!("SKIP real VM regression: SYSTEM35_SAMPLES is not set");

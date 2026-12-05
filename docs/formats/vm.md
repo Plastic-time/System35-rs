@@ -44,7 +44,8 @@ turn in both Japanese scenario sets. Full execution remains **incomplete**.
   code 3. Halt and the requested line limit exit with code 0.
 - **Derived hang guard:** `--step-limit N` defaults to 1,000,000 steps since
   the last visible message or choice. Offscreen draws do not reset it.
-  Waiting again on the same choice executes no instruction. Reaching the
+  Accepting a choice resets the guard. Waiting again on the same choice
+  executes no instruction and does not consume its budget. Reaching the
   limit returns a typed error.
   It is an interpreter guard, not a native timeout.
 
@@ -65,6 +66,13 @@ Static and executable pages share the literal-message scanner, including
 two-byte character handling and unterminated-message errors. Static
 decoding can stop at marked data regions and split at code labels;
 execution scans the reached run without those static splits.
+
+Boundary tests cover all 15 native choice targets, the 49-byte string
+payload plus NUL, an exactly full 8192-byte mixed word/call stack, inclusive
+text rectangles, bottom-edge newline clearing, full-cell glyph advances,
+DF's static offset and X's first-NUL termination. Conditional and array
+tests retain independent values before later assignments can overwrite
+the wrong branch's result.
 
 ## Entry and control flow
 

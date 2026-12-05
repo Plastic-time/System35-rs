@@ -579,3 +579,98 @@ fn a_saved_slot_restores_words_and_normalizes_zero_and_large_slot_numbers() {
         assert_eq!(vm.variable(0).unwrap(), 0);
     }
 }
+
+#[test]
+fn native_choice_capacity_accepts_fifteen_and_rejects_the_sixteenth() {
+    for count in [15, 16] {
+        let mut body = Vec::new();
+        for _ in 0..count {
+            body.extend(b"$\x20\0\0\0$");
+        }
+        body.push(b']');
+        let bytes = page(0, &body);
+        let decoded = ExecutablePage::decode(&bytes).unwrap();
+        let mut vm = Vm::new(100).unwrap();
+        let result = loop {
+            match vm.step(&decoded, &mut Clock::default()) {
+                Ok(Event::Continue) => {}
+                result => break result,
+            }
+        };
+        if count == 15 {
+            assert!(matches!(result.unwrap(), Event::Choice { .. }));
+            assert_eq!(vm.options().len(), 15);
+        } else {
+            assert_eq!(
+                result.unwrap_err().kind,
+                ErrorKind::Bounds("native choice count")
+            );
+        }
+    }
+}
+
+#[test]
+fn strings_reserve_the_fiftieth_byte_for_nul_and_x_stops_at_embedded_nul() {
+    for length in [49, 50] {
+        let mut body = b"MS\x41\x7f".to_vec();
+        body.extend(std::iter::repeat_n(b'A', length));
+        body.extend(b":X\x41\x7fZZ\0");
+        let mut vm = Vm::new(20).unwrap();
+        let result = execute(&mut vm, &[page(0, &body)], &mut Clock::default());
+        if length == 49 {
+            assert_eq!(result.unwrap(), [vec![b'A'; 49]]);
+        } else {
+            assert_eq!(
+                result.unwrap_err().kind,
+                ErrorKind::Bounds("string exceeds its slot")
+            );
+        }
+    }
+    let mut vm = Vm::new(20).unwrap();
+    assert_eq!(
+        execute(
+            &mut vm,
+            &[page(0, b"MS\x41\x7fA\0B:X\x41\x7fZZ\0")],
+            &mut Clock::default()
+        )
+        .unwrap(),
+        [b"A"]
+    );
+}
+
+#[test]
+fn a_call_can_fill_the_last_seven_bytes_of_the_native_stack() {
+    let body = b"US\x80\x7f\x0f\xfa\x7f\\\x2f\0\0\0ZZ\0\\\0\0\0\0";
+    let mut vm = Vm::new(20).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+}
+
+#[test]
+fn df_uses_the_static_offset_even_when_the_base_variable_is_nonzero() {
+    let body = b"DC\x41\x7f\x4a\x7f\x41\x7fDS\x81\x7f\x82\x7f\x41\x7f\x41\x7f\
+        !\x81\x45\x7fDF\x82\x7f\x42\x7f\x49\x7f!\x84\x82\x7f\
+        !\x81\x40\x7f!\x83\x82\x7fZZ\0";
+    let mut vm = Vm::new(20).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(3).unwrap(), 9);
+    assert_eq!(vm.variable(4).unwrap(), 0);
+}
+
+#[test]
+fn answering_a_choice_resets_the_limit_and_waiting_does_not_execute() {
+    let bytes = page(0, b"$\x20\0\0\0$]");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(3).unwrap();
+    let mut host = Clock::default();
+    for visit in 1..=20 {
+        while !matches!(vm.step(&decoded, &mut host).unwrap(), Event::Choice { .. }) {}
+        for _ in 0..10 {
+            assert!(matches!(
+                vm.step(&decoded, &mut host).unwrap(),
+                Event::Choice { .. }
+            ));
+        }
+        assert_eq!(vm.coverage().instructions, visit * 3);
+        vm.choose(1).unwrap();
+    }
+}

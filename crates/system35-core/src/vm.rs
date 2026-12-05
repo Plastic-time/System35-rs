@@ -547,7 +547,6 @@ impl Vm {
             b"]" => {
                 if !self.options.is_empty() {
                     self.waiting = Some(self.trace.ok_or(ErrorKind::InvalidInstruction)?.location);
-                    self.steps_without_message = 0;
                     self.coverage.choices += 1;
                 }
             }
