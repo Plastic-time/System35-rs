@@ -81,6 +81,17 @@ fn gdi_primitive_colours_follow_the_active_colour_table_and_duplicate_rgb_entrie
 }
 
 #[test]
+fn loading_an_image_palette_updates_the_dib_colour_table_used_by_primitives() {
+    let mut scene = Scene::with_palette(palette()).unwrap();
+    scene
+        .command(op(b"G\0"), &[1], |_| Ok(Some(image())))
+        .unwrap();
+    assert_eq!(scene.palette()[18], [12, 34, 56]);
+    command(&mut scene, b"CF", &[0, 0, 1, 1, 18]);
+    assert_eq!(scene.surface().pixels()[0], 18);
+}
+
+#[test]
 fn surface_dimensions_and_real_storage_are_bounded_before_allocation() {
     for (w, h) in [
         (0, 1),
