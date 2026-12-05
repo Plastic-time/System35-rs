@@ -5,14 +5,13 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M2 done; headless M3 graphics available. The CLI lists and extracts ALD archive sets,
-disassembles SCO pages and prints static text. The VM runs the opening
-scenario in story order, combines dynamic text and accepts numbered choices.
-Bitmap menus take pointer input from a caller-supplied file. Both Japanese
-sets reach the first menu and one subsequent turn. `render` writes indexed
-PNG frames with native GDI text on Windows. Twelve opening/menu/map frames
-match the original pixel for pixel. Interactive graphics, audio, persistent
-saves and a complete playthrough remain incomplete.
+**Status:** M2 done; M3 graphics in progress. Windows `play` opens a
+resizable window with mouse input, timed palette fades, reveals and waits.
+The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
+scenarios in the terminal. Both Japanese sets reach the first menu and one
+subsequent turn. `render` writes indexed PNG frames with native GDI text.
+Twelve stable opening/menu/map frames match the original pixel for pixel.
+Audio, persistent saves, settings and a complete playthrough remain incomplete.
 See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
@@ -24,16 +23,17 @@ at a copy of the game you own.
 |---|---|
 | `system35-core` | ALD archives, SCO scenarios, PMS decoding and VM. Standard library only. |
 | `system35-host` | Indexed surfaces, palettes, software drawing, GDI text and PNG. |
-| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render. |
+| `system35-desktop` | Windows presentation, resizing and local input. |
+| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render, play. |
 
-Desktop presentation and input follow the headless renderer.
+The desktop dependency is optional; headless builds use `--no-default-features`.
 
 ## Milestones
 
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
-4. **M3 graphics (in progress)**: indexed PMS rendering and fonts; desktop input and animation remain.
+4. **M3 graphics (in progress)**: indexed rendering, fonts, Windows input and timed drawing.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
 6. **M5 saves, menus, settings.**
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
@@ -88,6 +88,20 @@ See [SCO evidence and opcode coverage](docs/formats/sco.md) for supported
 headers, original-runtime addresses, code/data boundaries and text comparison.
 
 ## Run a scenario
+
+To open the graphical host on Windows:
+
+```text
+cargo run -p system35-cli -- play <game-data-dir>
+```
+
+Supply the complete G and S ALD sets. The font defaults to MS PGothic;
+`--font` selects another installed face. Right-click the strategy map to
+open its menu, then left-click an option. A's wait marker uses the matching
+original `SYSTEM35.EXE`, found beside the data or selected with `--runtime`.
+See [window and timing options](docs/cli.md#play-in-a-window).
+
+To print scenario text in the terminal:
 
 ```text
 cargo run -p system35-cli -- run <game-data-dir> --input <input-file>

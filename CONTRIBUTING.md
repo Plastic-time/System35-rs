@@ -15,6 +15,12 @@ You don't need a game to run these, because the test fixtures are generated in
 code. The real-game regression tests read local copies of the games and are
 skipped unless `SYSTEM35_SAMPLES` is set.
 
+Windows window tests require an existing isolated desktop named by
+`SYSTEM35_TEST_DESKTOP`. Without it, these cases print an explicit skip message
+and create no window. An invalid configured desktop fails. The bitmap
+resource regression uses `SYSTEM35_RUNTIME` for the matching original
+runtime file. It also prints a skip message when that file is not supplied.
+
 ## What doesn't belong here
 
 Please don't add game files, extracted assets, decoded scenarios or download
@@ -37,4 +43,4 @@ running a game are fine as long as they aren't explicit.
 - Commands that `system35 run` reports as unimplemented or stubbed. The list is
   printed when the program exits; their semantics are in
   [`docs/formats/vm.md`](docs/formats/vm.md).
-- Support for other platforms once the graphical host arrives.
+- Graphical support for platforms other than Windows.

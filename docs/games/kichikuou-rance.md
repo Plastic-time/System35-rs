@@ -211,6 +211,35 @@ message where that rasterizer or the selected face is unavailable.
 This compares stable frames, not intermediate reveal frames, input latency
 or a complete playthrough. See [graphics limits](../formats/graphics.md).
 
+## Desktop drawing
+
+Windows `play` runs the title and strategy-map input through local window
+messages. Both Japanese sets were driven through title click, right-click
+map menu and the fifth menu option to a frame after one turn. Controlled
+captures use seed/clock identities from the native runs and two benchmark
+timer answers of 1. Coordinates and buttons come from mouse messages.
+At six checkpoints per set, the original window, presented window and
+headless render agree in RGB and in the retained palette indices.
+
+Live input can revisit a pointer instruction many times. The desktop
+map checkpoint is `pc:13:0x137:2`, before the input loop; the fixed-input
+headless route can still use `pc:13:0x145:2`. Both show the same completed
+map. The first natural prologue fade has nine submissions, including the
+repeated last palette. Its first CE4 has 641 partial/full submissions.
+Those sequences match the native RGB frames. Timing granularity and
+scheduling differences are recorded independently of pixel agreement.
+
+With a real clock and no timer overrides, startup benchmark numbers can
+differ. A measured run displayed GAspec 3 and CPUspec 95; its unhovered
+title differed from the timer-1 reference in 160 pixels within the two
+numeric fields. Other title pixels agreed. The no-input-file mouse route
+continued to the same map frame. These measured values are not fixed
+defaults or a claim of equivalent benchmark execution cost.
+
+See [window/input semantics](../formats/desktop.md) and
+[drawing/wait timing](../formats/time.md). Audio, persistent saves,
+application menus and settings remain incomplete.
+
 ## Not tested
 
 - Scenario paths beyond the two documented menus; executing the changed

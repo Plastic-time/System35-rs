@@ -87,9 +87,10 @@ table while the displayed palette is frozen. GDI primitives resolve their
 colour through the selected palette, then use the first exact RGB match in
 the DIB table. Equal RGB entries can therefore share a destination index.
 An unimplemented non-exact translation returns an error.
-The renderer executes completed fade endpoints. `fade_step` exposes the
-eight-step arithmetic. Scheduling, interrupted fades and the intermediate
-window presentation remain incomplete.
+The headless renderer executes completed fade endpoints. `fade_step`
+exposes the eight-step arithmetic. The desktop host executes the native
+[fade and reveal schedules](time.md), including input-break results,
+and uses [window presentation](desktop.md).
 
 ## Windows and text
 
@@ -109,7 +110,8 @@ window after the bottom edge. The Z commands dispatch at `0x41E55E`.
 ZC selectors 1..6 (jump table `0x41E64A`) set message text, choice text,
 choice frame, choice background, message frame and message background
 colours, stored as words at `0x4358BE`..`0x4358C8`. ZM and ZS select
-message and option font sizes. ZE (`0x421F00`) sets the flag at
+message and option font sizes. ZC7 sets the independent wait-marker index
+through `0x421615`, initially 255. ZE (`0x421F00`) sets the flag at
 `0x4383A4` that clears the message window when a menu closes (`0x422061`).
 The flag starts at 1, so menus clear the window until `ZE 0`.
 
@@ -136,10 +138,12 @@ The [game inventory](../games/kichikuou-rance.md#headless-graphics) records
 hashes and the caller's environment answers.
 
 **Incomplete:** other paths; CL/CM/CP/CD and nonzero EC/ES/EE/EG; custom
-bitmap glyph banks; A's wait cursor; timer-based animation and input-break
-effects; other depths; non-exact GDI colour translation; writes outside
-the DIB allocation; and other runtime builds.
-A keeps a stub count even though its final message clear is applied.
-Diagnostic, audio, input and virtual-clock substitutions retain their VM
-stub counts. A matching checkpoint does not establish intermediate-frame
-timing or a complete playable engine.
+bitmap glyph banks other than A's built-in marker; other depths;
+non-exact GDI colour translation; writes outside the DIB allocation;
+and other runtime builds. The desktop A wait reads its marker from the
+player's matching runtime, draws raw indices, waits for input and clears
+the message window. Headless A retains its immediate clear and stub count.
+The VM's conservative input/timer counters still retain their original
+stub counts even in the live host; those counts alone do not identify a
+missing desktop effect. Audio and settings remain incomplete. A matching
+checkpoint does not establish a complete playable engine.

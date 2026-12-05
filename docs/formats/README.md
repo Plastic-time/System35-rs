@@ -17,3 +17,5 @@ header separately; the current Japanese disc and update use `S350`.
   the current execution subset.
 - [PMS images](images.md): headers, indexed decompression, palettes and inventory.
 - [Indexed graphics](graphics.md): surfaces, drawing, fades, windows and text.
+- [Desktop window and input](desktop.md): class, presentation, resizing and input polls.
+- [Drawing and wait timing](time.md): PF/PW steps, CE intermediate copies, Y3 and timers.
