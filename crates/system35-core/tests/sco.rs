@@ -602,6 +602,15 @@ fn malformed_headers_are_typed_and_never_trust_allocation_counts() {
 }
 
 #[test]
+fn colon_strings_ending_in_half_a_pair_report_the_string_start() {
+    for body in [b"MTab".as_slice(), b"MTab\x82"] {
+        let error = Page::decode(&fixture(body)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::UnterminatedString, "{error}");
+        assert_eq!(error.offset, 34, "{error}");
+    }
+}
+
+#[test]
 fn truncated_operands_messages_strings_and_unknown_opcodes_are_errors() {
     assert_eq!(
         Page::decode(&fixture(b"\x82\xa0")).unwrap_err().kind,

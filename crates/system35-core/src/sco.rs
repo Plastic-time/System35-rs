@@ -247,7 +247,10 @@ impl<'a> Cursor<'a> {
                 return Ok(&self.bytes[start..self.pos - 1]);
             }
             if is_lead(byte) {
-                self.byte()?;
+                if self.pos == self.bytes.len() {
+                    break;
+                }
+                self.pos += 1;
             }
         }
         Err(self.error(start, ErrorKind::UnterminatedString))
