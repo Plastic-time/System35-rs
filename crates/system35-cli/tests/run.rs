@@ -273,6 +273,18 @@ fn key_waits_answer_confirm_and_polls_answer_no_keys() {
 }
 
 #[test]
+fn text_inside_the_viewport_but_outside_the_message_region_stays_in_trace() {
+    let fixture = Fixture::new(&[b"T\x40\x7f\x40\x7f\x82\xa0ZZ\0"]);
+    let output = run(&fixture.0, &["--trace"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("draw\t0\t00000025\twindow=0\tx=0\ty=0\tあ")
+    );
+}
+
+#[test]
 fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
     let Some(root) = std::env::var_os("SYSTEM35_SAMPLES") else {
         eprintln!("SKIP real VM regression: SYSTEM35_SAMPLES is not set");
@@ -311,7 +323,7 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
                 vec![],
                 226,
                 221,
-                57433,
+                57435,
                 1,
                 "1e58c1ab9658535e1616db642cad212f1f64bd1698da6db9b90b295ccc710f45",
             ),
@@ -319,7 +331,7 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
                 vec!["--choices", "5"],
                 245,
                 235,
-                58615,
+                58619,
                 2,
                 "2ef02ebb282778cd2eaa13c71edc8b3a5d82d33056f66b53ae8fbc98f954c39c",
             ),
@@ -329,14 +341,20 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
             let mut args = args;
             args.extend(["--input", input.to_str().unwrap()]);
             let output = run(&directory, &args);
-            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                output.status.code(),
+                Some(if choices == 1 { 4 } else { 3 }),
+                "{output:?}"
+            );
             assert_eq!(
                 output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
                 lines
             );
             assert_eq!(format!("{:x}", Sha256::digest(&output.stdout)), hash);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=59 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{stderr}");
+            assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=60 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{stderr}");
+            let partial_writes = choices * 2;
+            assert!(stderr.contains(&format!("coverage: QP executed={partial_writes} stubbed={partial_writes} unimplemented=0")), "{stderr}");
             assert!(!stderr.contains("unimplemented=1"));
         }
         eprintln!(

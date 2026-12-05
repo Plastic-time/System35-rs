@@ -6,9 +6,9 @@ Archive inspection and extraction examples are in the [README](../README.md).
 ## Run scenarios
 
 ```text
-system35 run <game-data-dir>
-system35 run <game-data-dir> --choices 5 --seed 1
-system35 run <game-data-dir> --max-lines 200 --trace
+system35 run <game-data-dir> --input <input-file>
+system35 run <game-data-dir> --input <input-file> --choices 5 --seed 1
+system35 run <game-data-dir> --input <input-file> --max-lines 200 --trace
 ```
 
 The directory must contain the scenario ALD volumes. Execution starts at
@@ -42,21 +42,19 @@ Unknown commands fail with their name and location.
 
 ## Current scope
 
-The Kichikuou Rance text host starts a fresh game and opens the scenario's
-map menu. These pointer substitutions are pinned to the supported SCO
-identities. They do not implement arbitrary graphical menus or map clicks.
-Other pointer screens fail explicitly. Save queries use absent-file
-results; saves are acknowledged without persistence. The game data is
-read-only to this CLI.
+The [Kichikuou input fixture](../crates/system35-cli/tests/data/kichikuou-input.txt)
+supplies title/map pointer states and the recorded graphics/CPU benchmark
+answers. Pass its path with `--input`. Other pointer screens need their
+own entries. Save slots persist in memory for one run; queries are empty
+until QD creates a slot. The CLI does not write game files.
 
-Windows desktop metrics are queried through PowerShell and Win32 APIs for
-ZZ3. Other platforms can use the core with their own host, but the CLI has
-no non-Windows desktop query yet. Synthetic tests do not require it.
+Desktop answers default to 640×480×32 on every platform. Use
+`--desktop 1920,1080,32` to reproduce the recorded comparison environment.
 
 See [VM semantics and substitutions](formats/vm.md) and the
 [tested game paths](games/kichikuou-rance.md). Rendering, audio, complete
 menus, persistent saves and a full playthrough are incomplete.
-# Pointer and desktop input
+## Pointer and desktop input
 
 `run --desktop W,H,BPP` overrides the portable 640×480×32 desktop answer.
 `run --input <file>` reads a UTF-8 pointer map. Each line is
@@ -64,4 +62,7 @@ menus, persistent saves and a full playthrough are incomplete.
 Empty lines and `#` comments are ignored. Entries are reused on each visit;
 duplicate addresses are rejected. Buttons use 16 for left and 32 for right.
 An IM without a matching entry reports a missing host capability.
+A line `page:0xoffset timer=N` supplies a measured timer result at that
+ZT instruction. Other timer reads use the virtual clock. The supplied
+game fixture uses 1/1, as measured by the original on modern hardware.
 

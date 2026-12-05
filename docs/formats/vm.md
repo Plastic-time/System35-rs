@@ -191,12 +191,14 @@ coordinates or page offsets. All supplied IM results count as stubs.
 The [game inventory](../games/kichikuou-rance.md) describes its input fixture.
 
 **Observed desktop-result consumers:** on the covered startup paths, ZZ3 at
-link 11 `0x100B` writes v1/v2/v3. Width v1 has no read before its overwrite
-in the hitbox routine beginning at `0xF76` (the assignment is `0xF7B`);
-height v2 has no read before its overwrite at `0x2F0`.
+link 11 `0x100B` writes v1/v2/v3. Width v1 has no CALI read before
+link 35 `0x9F` overwrites it for a graphic ID. The title's hitbox routine
+at `0xF76` later assigns v1 at `0xF7B`. Height v2 has no CALI read before
+link 11 `0x2F0` overwrites it.
 Depth v3 is read twice in the single expression at `0x1010`:
 `(v671 < 210) * (v3 != 8) + (v3 == 8)`. There are no other reads of these
-ZZ3 values on these paths. Both 32-bpp answers take the same depth branch;
+ZZ3 values before link 33 `0xABD` overwrites v3 on these paths.
+Both 32-bpp answers take the same depth branch;
 the width and height do not affect it. This does not establish identical
 behavior for every desktop depth or scenario path. A missing capability
 in a different host returns `HostUnavailable`, separately from memory bounds.
@@ -237,7 +239,7 @@ neither assignment changes the initialized v225=2.
 **Inferred environment:** the virtual clock, seed and absence of key presses
 define a reproducible terminal run. They are not measurements of native
 elapsed time or an assertion that every environment takes identical paths.
-Startup performance variables differ from a real graphics host. The native
+Startup performance variables use explicit host measurements. The native
 clock is not frozen in the runtime comparison; its initial random seed and
 timer baseline are recorded and supplied to the terminal. Its virtual
 elapsed time is a substitution, not a native scheduling model.
@@ -245,7 +247,8 @@ elapsed time is a substitution, not a native scheduling model.
 ## Current limits
 
 `run` accepts `--trace`, `--max-lines`, `--step-limit`, `--encoding`,
-`--choices`, `--seed` and `--clock-baseline`. See [CLI usage](../cli.md).
+`--choices`, `--seed`, `--clock-baseline`, `--desktop` and `--input`.
+See [CLI usage](../cli.md).
 Coverage reports executed instructions and commands, messages, draws,
 choices, seed, clock baseline, stub calls and unimplemented attempts,
 including on failure. Unknown effects fail explicitly.
@@ -258,11 +261,10 @@ also match their complete native buffers. The first menus are both at
 link 13, offset `0x450`. Counts and hashes are in the
 [game inventory](../games/kichikuou-rance.md).
 
-Each run also produces 63 offscreen scanner draws. Six performance-label
-buffers differ: native timing produces graphics/CPU values 1/1, while the
-virtual clock produces 19/1914. These buffers stay off stdout. The other
-57 offscreen buffers match. This does not establish timing fidelity on
-other paths.
+Each run also produces 63 scanner draw buffers outside the message region.
+All match the native recording, including the six graphics/CPU labels
+using the fixture's 1/1 host answers. This compares scanner bytes, not
+rendered pixels, glyph clipping or native scheduling on other paths.
 
 **Incomplete:** other scenario branches and pointer screens; execution of
 the changed JP-update page 50; configurable string dimensions; native

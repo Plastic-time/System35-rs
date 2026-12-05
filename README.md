@@ -86,9 +86,9 @@ headers, original-runtime addresses, code/data boundaries and text comparison.
 ## Run a scenario
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir>
-cargo run -p system35-cli -- run <game-data-dir> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game-data-dir> --max-lines 200
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file>
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-lines 200
 ```
 
 The data directory must contain the scenario ALD volumes. Execution starts
@@ -98,6 +98,9 @@ numbered labels and read stdin. `--choices` supplies answers; exhaustion
 stops at the next choice. `--max-lines` limits messages and excludes option
 labels. Trace and coverage go to stderr. The code page defaults to Shift_JIS
 and can be selected with `--encoding`.
+Pointer and benchmark answers come from `--input`; desktop metrics are
+portable defaults or caller-supplied values. Saves stay in memory for the
+current run. See [CLI usage](docs/cli.md) for the game input fixture.
 See [the VM subset and host substitutions](docs/formats/vm.md) for current
 limits, error reporting and `--step-limit`.
 

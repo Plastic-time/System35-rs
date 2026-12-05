@@ -124,10 +124,10 @@ and stops at the next menu when the answer sequence ends.
 
 | Set | Path | Messages | Option labels | Instructions | Command calls / kinds | Stub calls / kinds |
 |---|---|---:|---:|---:|---:|---:|
-| JP-CD | First menu | 221 | 5 | 57,433 | 57,136 / 59 | 7,070 / 37 |
-| JP-update | First menu | 221 | 5 | 57,433 | 57,136 / 59 | 7,070 / 37 |
-| JP-CD | `--choices 5` | 235 | 10 | 58,615 | 58,288 / 59 | 7,217 / 37 |
-| JP-update | `--choices 5` | 235 | 10 | 58,615 | 58,288 / 59 | 7,217 / 37 |
+| JP-CD | First menu | 221 | 5 | 57,435 | 57,138 / 60 | 7,072 / 38 |
+| JP-update | First menu | 221 | 5 | 57,435 | 57,138 / 60 | 7,072 / 38 |
+| JP-CD | `--choices 5` | 235 | 10 | 58,619 | 58,292 / 60 | 7,221 / 38 |
+| JP-update | `--choices 5` | 235 | 10 | 58,619 | 58,292 / 60 | 7,221 / 38 |
 
 Each path has 63 offscreen draws. Option labels do not count against
 `--max-lines`. Stdout includes messages and numbered option labels, all
@@ -149,9 +149,16 @@ not replaced. This checks message bytes and order, not engine pixel output.
 M1 checks all 297/327 executed literal events on the two paths, including
 offscreen text and option text. Of the visible buffers, 215/223 directly
 match literal source text; 6/12 include H/X insertions and match complete
-native buffers. The 57 non-performance offscreen buffers also match.
-Six performance-label buffers differ due to real versus virtual timing;
-they remain out of stdout.
+native buffers. All 63 draw buffers also match, including the performance
+labels. The fixture supplies explicit timer answers of 1 at link 6
+`0xA5` / `0x149`, the original's measured graphics/CPU values. Ordinary
+timer reads retain the virtual clock formulas.
+
+QD creates a run-local save slot. LP now finds it and the scenario executes
+two QP calls per turn-save pass at link 33 `0xA00` / `0xA09`. The default
+path executes two QP calls; `--choices 5` executes four. These update
+saved data without adding text, so the stdout hashes above are unchanged.
+The VM's v671/v672 are 1/1, and link 1's two threshold checks keep v225=2.
 
 A run with the text observer disabled reaches the same first menu. Its
 640x400 capture is pixel-identical to the observed run. Six seed sequences

@@ -72,9 +72,9 @@ cargo run -p system35-cli -- sco text <game>SA.ALD
 ## 执行剧本
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir>
-cargo run -p system35-cli -- run <game-data-dir> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game-data-dir> --max-lines 200
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file>
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-lines 200
 ```
 
 数据目录须包含剧本 ALD 分卷。VM 从原版入口开始，按实际顺序输出可见消息缓冲区。
@@ -82,6 +82,8 @@ cargo run -p system35-cli -- run <game-data-dir> --max-lines 200
 选项显示编号并读取 stdin；`--choices` 提供固定答案，用完后停在下一个选项。
 `--max-lines` 限制消息数，不计选项标签。跟踪和覆盖报告写到 stderr。
 显示代码页默认 Shift_JIS，可用 `--encoding` 选择。
+`--input` 文件提供指针和测速答复；桌面参数采用可覆盖的固定值。
+存档保存在本次运行的内存中。游戏输入夹具见 [CLI 用法](docs/cli.md)。
 当前范围、宿主替代行为和 `--step-limit` 见 [VM 记录](docs/formats/vm.md)。
 
 ## 许可证
