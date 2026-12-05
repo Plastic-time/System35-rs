@@ -444,6 +444,23 @@ fn choice_state_keeps_commands_inside_choice_labels() {
 }
 
 #[test]
+fn choice_messages_split_by_a_label_keep_the_choice_flag_on_both_fragments() {
+    let mut body = vec![b'$'];
+    body.extend_from_slice(&48u32.to_le_bytes());
+    body.extend_from_slice(b"\x82\xa0\x82\xa2$]@");
+    body.extend_from_slice(&39u32.to_le_bytes());
+    body.extend_from_slice(b"\\\0\0\0\0");
+    let page = roundtrip(&body);
+    for (index, bytes) in [(1, b"\x82\xa0"), (2, b"\x82\xa2")] {
+        let kind = instruction(&page, index).kind;
+        assert!(
+            matches!(kind, InstructionKind::Message { choice: true, bytes: b } if b == bytes),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn colon_strings_respect_native_double_byte_width() {
     let page = roundtrip(b"MS\x41\x7f\x81\x3a:MTASCII:MI\x41\x7f");
     let (_, args) = command(&page, 0);
