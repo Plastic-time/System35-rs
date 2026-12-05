@@ -122,12 +122,17 @@ fn execution_follows_page_and_label_calls_instead_of_static_text_order() {
 #[test]
 fn both_conditionals_and_the_low_byte_quirk_choose_the_native_path() {
     // } sees AL=0 for 256 and skips v0=1. { sees AX=256 and does not jump.
-    let mut body = b"}\x01\0\x7f\x04!\x80\x41\x7f{\x01\0\x7f".to_vec();
-    body.extend(53u32.to_le_bytes());
+    let mut body = b"}\x01\0\x7f\x04!\x80\x41\x7f!\x81\x80\x7f{\x01\0\x7f".to_vec();
+    body.extend(57u32.to_le_bytes());
     body.extend(b"!\x80\x42\x7fZZ\0\x40\x7f");
     let mut vm = Vm::new(20).unwrap();
     execute(&mut vm, &[page(0, &body)], &mut Clock::default()).unwrap();
     assert_eq!(vm.variable(0).unwrap(), 2);
+    assert_eq!(
+        vm.variable(1).unwrap(),
+        0,
+        "the skipped assignment must not run"
+    );
 }
 
 #[test]
@@ -135,7 +140,7 @@ fn arrays_keep_scalar_base_indices_and_the_native_end_boundary() {
     let body = b"DC\x41\x7f\x42\x7f\x41\x7f\
         DS\x81\x7f\x82\x7f\x41\x7f\x41\x7f\
         DF\x82\x7f\x42\x7f\x49\x7f\
-        !\x81\x41\x7f!\x82\x47\x7f!\x83\x82\x7f\
+        !\x81\x41\x7f!\x82\x47\x7f!\x80\x4b\x7f!\x83\x82\x7f\
         !\x81\x42\x7f!\x82\x46\x7f\
         DR\x82\x7f!\x82\x45\x7fZZ\0\x40\x7f";
     let mut vm = Vm::new(100).unwrap();
