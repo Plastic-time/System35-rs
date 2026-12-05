@@ -1,6 +1,7 @@
 //! Indexed drawing and platform text for the System 3.5 VM.
 
 pub mod font;
+pub mod timing;
 mod scene;
 mod surface;
 

@@ -2,6 +2,7 @@ use system35_core::image::IndexedImage;
 use system35_core::sco::Opcode;
 use system35_core::vm::{ChoiceOption, GraphicResult, TextDraw};
 
+use crate::timing::{AnimationHost, FadeSchedule, RevealSchedule};
 use crate::{Error, Frame, Rect, Surface, font};
 
 pub type Palette = [[u8; 3]; 256];
@@ -51,6 +52,7 @@ pub struct Scene {
     text_background: u8,
     choice_border: u8,
     choice_background: u8,
+    wait_color: u8,
     text_size: u16,
     choice_size: u16,
     erase_after_menu: bool,
@@ -92,6 +94,7 @@ impl Scene {
             text_background: 0,
             choice_border: 255,
             choice_background: 0,
+            wait_color: 255,
             text_size: 16,
             choice_size: 16,
             // dword_4383A4 starts at 1; ZE 0 turns the clear off.
@@ -121,6 +124,12 @@ impl Scene {
     pub fn logical_palette(&self) -> &Palette {
         &self.logical
     }
+    pub fn viewport(&self) -> Rect {
+        self.viewport
+    }
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
     pub fn missing_images(&self) -> &[u16] {
         &self.missing_images
     }
@@ -132,6 +141,99 @@ impl Scene {
             indices: self.surface.region(self.viewport)?,
             palette: self.displayed,
         })
+    }
+
+    /// Execute PF, PW or CE with the native intermediate drawing sequence.
+    #[allow(clippy::match_ref_pats)]
+    pub fn animate(
+        &mut self,
+        opcode: Opcode,
+        values: &[u16],
+        host: &mut impl AnimationHost,
+    ) -> Result<GraphicResult, Error> {
+        match (opcode.bytes(), values) {
+            ([b'P', mode @ (b'F' | b'W'), variant @ 0..=3], values) => {
+                let (duration, interrupt) = match values {
+                    &[duration] if *variant < 2 => (duration as u8, false),
+                    &[duration, interrupt] if *variant >= 2 => {
+                        (duration as u8, interrupt as u8 != 0)
+                    }
+                    _ => return Err(Error::Bounds("fade arguments")),
+                };
+                let target = if *variant & 1 == 0 {
+                    self.logical
+                } else if *mode == b'F' {
+                    [[0; 3]; 256]
+                } else {
+                    [[255; 3]; 256]
+                };
+                let from = self.displayed;
+                let schedule = FadeSchedule::new(duration);
+                let start = host.ticks();
+                if duration == 0 {
+                    self.displayed = target;
+                    self.displayed[255] = from[255];
+                    self.dib_palette = self.displayed;
+                } else {
+                    for step in 1..=8 {
+                        if interrupt {
+                            let input = host.input()?;
+                            if input != 0 {
+                                self.frozen = *variant & 1 != 0;
+                                return Ok(GraphicResult::Value(input));
+                            }
+                        }
+                        self.displayed = fade_step(&from, &target, step)?;
+                        self.dib_palette = self.displayed;
+                        host.present(&self.frame()?)?;
+                        host.wait_until(
+                            start.wrapping_add(u32::from(step) * schedule.interval_ms()),
+                        )?;
+                    }
+                }
+                // The native helper submits the completed palette once more.
+                host.present(&self.frame()?)?;
+                self.frozen = *variant & 1 != 0;
+                Ok(GraphicResult::Value(0))
+            }
+            (b"CE", &[sx, sy, w, h, dx, dy, effect, _, interrupt]) => {
+                let schedule =
+                    RevealSchedule::new(effect, rect(sx, sy, w, h), i32::from(dx), i32::from(dy))?;
+                let start = host.ticks();
+                for index in 0..schedule.steps() {
+                    let step = schedule.step(index).ok_or(Error::Bounds("reveal step"))?;
+                    for copy in step.copies.into_iter().flatten() {
+                        self.surface.copy(copy.source, copy.x, copy.y, None)?;
+                    }
+                    if !self.frozen {
+                        let frame = self.frame()?;
+                        for copy in step.copies.into_iter().flatten() {
+                            host.present_region(
+                                &frame,
+                                Rect::new(copy.x, copy.y, copy.source.width, copy.source.height),
+                            )?;
+                        }
+                    }
+                    if !step.final_copy {
+                        let deadline = start.wrapping_add(step.wait_until_ms);
+                        let input = if effect >= 3 && interrupt != 0 {
+                            host.wait_until_or_input(deadline)?
+                        } else {
+                            let input = if interrupt != 0 { host.input()? } else { 0 };
+                            if input == 0 && effect >= 3 {
+                                host.wait_until(deadline)?;
+                            }
+                            input
+                        };
+                        if input != 0 {
+                            return Ok(GraphicResult::Value(input));
+                        }
+                    }
+                }
+                Ok(GraphicResult::Value(0))
+            }
+            _ => Err(Error::Unsupported("animated command or argument shape")),
+        }
     }
 
     #[allow(clippy::match_ref_pats)]
@@ -169,8 +271,16 @@ impl Scene {
                 }
             }
             (b"J\x04", &[]) => self.position = None,
-            (b"G\0", &[id]) => self.load(id, None, &mut image)?,
-            (b"G\x01", &[id, key]) => self.load(id, Some(key as u8), &mut image)?,
+            (b"G\0", &[id]) => {
+                if self.load(id, None, &mut image)? {
+                    return Ok(GraphicResult::ImageLoaded(id));
+                }
+            }
+            (b"G\x01", &[id, key]) => {
+                if self.load(id, Some(key as u8), &mut image)? {
+                    return Ok(GraphicResult::ImageLoaded(id));
+                }
+            }
             (b"PC", &[mask]) => self.palette_control = mask & 7,
             ([b'P', mode @ (b'F' | b'W'), variant @ 0..=3], values) => {
                 // 0x41D0CB/0x41D200 keep only the low byte of each argument.
@@ -261,6 +371,7 @@ impl Scene {
             (b"ZC", &[4, c]) => self.choice_background = c as u8,
             (b"ZC", &[5, c]) => self.text_border = c as u8,
             (b"ZC", &[6, c]) => self.text_background = c as u8,
+            (b"ZC", &[7, c]) => self.wait_color = c as u8,
             (b"ZM", &[size]) if size > 0 && size <= 255 => self.text_size = size,
             (b"ZS", &[size]) if size > 0 && size <= 255 => self.choice_size = size,
             (b"ZE", &[erase]) => self.erase_after_menu = erase != 0,
@@ -284,10 +395,10 @@ impl Scene {
         id: u16,
         key: Option<u8>,
         image: &mut impl FnMut(u16) -> Result<Option<IndexedImage>, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let position = self.next_position.take().or(self.position);
         if id == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let Some(image) = image(id)? else {
             if !self.missing_images.contains(&id) {
@@ -296,7 +407,7 @@ impl Scene {
                     .map_err(|_| Error::Allocation)?;
                 self.missing_images.push(id);
             }
-            return Ok(());
+            return Ok(false);
         };
         if self.palette_control & 2 != 0 {
             for index in 10..=245 {
@@ -330,7 +441,7 @@ impl Scene {
             };
             self.surface.image(&image, x, y, key)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn text(&mut self, draw: &TextDraw) -> Result<(), Error> {
@@ -377,6 +488,22 @@ impl Scene {
         Ok(())
     }
 
+    /// EC9D's 16x16 MSB-first bitmap uses raw DIB indices, not GDI colours.
+    pub fn wait_marker(&mut self, bitmap: &[u8; 32]) {
+        let x = self.message.rect.x + self.message.rect.width as i32 - 17;
+        let y = self.message.rect.y + self.message.rect.height as i32 - 17;
+        for row in 0..16 {
+            for column in 0..16 {
+                if bitmap[row * 2 + column / 8] & (0x80 >> (column % 8)) != 0 {
+                    self.surface.fill(
+                        Rect::new(x + column as i32, y + row as i32, 1, 1),
+                        self.wait_color,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn menu(&mut self, options: &[ChoiceOption]) -> Result<(), Error> {
         if options.is_empty() || options.len() > 15 {
             return Err(Error::Bounds("menu option count"));
@@ -409,6 +536,29 @@ impl Scene {
 
     /// Add the two native outlines around the option under the pointer.
     pub fn highlight(&mut self, option: usize) -> Result<(), Error> {
+        self.option_outline(option, self.choice_border)
+    }
+
+    pub fn menu_geometry(&self) -> (Rect, u16) {
+        (self.choice.rect, self.choice_size + 4)
+    }
+
+    /// Erase the old outlines with the menu background before drawing new ones.
+    pub fn set_highlight(
+        &mut self,
+        previous: Option<usize>,
+        next: Option<usize>,
+    ) -> Result<(), Error> {
+        if let Some(option) = previous {
+            self.option_outline(option, self.choice_background)?;
+        }
+        if let Some(option) = next {
+            self.highlight(option)?;
+        }
+        Ok(())
+    }
+
+    fn option_outline(&mut self, option: usize, color: u8) -> Result<(), Error> {
         if option >= 15 || self.menu_region.is_none() {
             return Err(Error::Bounds("highlight"));
         }
@@ -420,7 +570,7 @@ impl Scene {
                 self.choice.rect.width + 2,
                 u32::from(self.choice_size) + 5,
             ),
-            self.color(u16::from(self.choice_border))?,
+            self.color(u16::from(color))?,
         );
         self.surface.border(
             Rect::new(
@@ -429,7 +579,7 @@ impl Scene {
                 self.choice.rect.width,
                 u32::from(self.choice_size) + 3,
             ),
-            self.color(u16::from(self.choice_border))?,
+            self.color(u16::from(color))?,
         );
         Ok(())
     }

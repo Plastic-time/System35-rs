@@ -410,3 +410,25 @@ fn indexed_png_roundtrips_the_palette_and_indices_without_rgb_conversion() {
     assert_eq!(info.color_type, png::ColorType::Indexed);
     assert_eq!(&pixels[..2], &[18, 0]);
 }
+
+#[test]
+fn the_wait_marker_is_transparent_msb_first_and_keeps_raw_index_255() {
+    let mut scene = Scene::with_palette(palette()).unwrap();
+    command(&mut scene, b"B\x03", &[1, 20, 30, 40, 50, 0]);
+    command(&mut scene, b"B\x04", &[1, 0, 0, 0, 1, 0]);
+    command(&mut scene, b"CF", &[0, 0, 100, 100, 7]);
+    let mut bitmap = [0; 32];
+    bitmap[0] = 0x81;
+    bitmap[3] = 1;
+    scene.wait_marker(&bitmap);
+    // Native inclusive right/bottom minus sixteen gives (43,63).
+    for (x, y, color) in [(43, 63, 255), (50, 63, 255), (44, 63, 7), (58, 64, 255)] {
+        assert_eq!(scene.surface().pixels()[y * 640 + x], color);
+    }
+    command(&mut scene, b"ZC", &[1, 18]);
+    scene.wait_marker(&bitmap);
+    assert_eq!(scene.surface().pixels()[63 * 640 + 43], 255);
+    command(&mut scene, b"ZC", &[7, 22]);
+    scene.wait_marker(&bitmap);
+    assert_eq!(scene.surface().pixels()[63 * 640 + 43], 22);
+}
