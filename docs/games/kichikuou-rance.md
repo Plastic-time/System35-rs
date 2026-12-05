@@ -102,6 +102,21 @@ data-region differences, raw line-grouping differences and opcode counts.
 
 ## Text execution
 
+The caller supplies
+[`kichikuou-input.txt`](../../crates/system35-cli/tests/data/kichikuou-input.txt)
+with `--input`. The title SCO SHA-256 is
+`f91b0434e095d97b0f6408adb90ad620d810658699752bbda471e9bb92b349f1`.
+Its hitbox table at `0x1235` defines rectangle 6 for a fresh game, centered
+at (347,331). IM at link 11 `0x2DC`, `0x2F5`, `0x3B9` receives
+release/left/release. The same entries work on a second title visit.
+
+The map SCO SHA-256 is
+`b0703c9d437c8221f015ea1c2ea54d9c85b87120789b50815c012865aad681ff`.
+IM at link 13 `0x359`, `0x370`, `0xB26` and link 9 `0x60` receives
+release; link 13 `0x13F` receives right-click. This opens the scenario's
+numbered menu. The fixture does not choose a menu option. Other pointer
+screens require their own caller-supplied entries.
+
 Both scenario sets have the following results with seed 1, clock baseline 0
 and the fresh-install text host. The first choice is link 13, offset `0x450`.
 Default execution stops there on stdin EOF. `--choices 5` advances one turn

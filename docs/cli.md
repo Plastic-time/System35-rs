@@ -53,3 +53,12 @@ no non-Windows desktop query yet. Synthetic tests do not require it.
 See [VM semantics and substitutions](formats/vm.md) and the
 [tested game paths](games/kichikuou-rance.md). Rendering, audio, complete
 menus, persistent saves and a full playthrough are incomplete.
+# Pointer and desktop input
+
+`run --desktop W,H,BPP` overrides the portable 640×480×32 desktop answer.
+`run --input <file>` reads a UTF-8 pointer map. Each line is
+`page:0xoffset x,y,buttons`, with a zero-based page and hexadecimal offset.
+Empty lines and `#` comments are ignored. Entries are reused on each visit;
+duplicate addresses are rejected. Buttons use 16 for left and 32 for right.
+An IM without a matching entry reports a missing host capability.
+

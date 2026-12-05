@@ -178,15 +178,44 @@ fn desktop_answer_is_portable_and_can_reproduce_a_recorded_environment() {
 }
 
 #[test]
+fn pointer_input_is_supplied_by_the_caller_and_reused_on_a_second_visit() {
+    let fixture =
+        Fixture::new(&[b"IM\x81\x7f\x82\x7fH\0\x81\x7fRH\0\x82\x7fRH\0\x80\x7fR@\x20\0\0\0"]);
+    let input = fixture.0.join("pointer.txt");
+    fs::write(&input, "# page:offset x,y,buttons\n0:0x20 17,23,32\n").unwrap();
+    let output = run(
+        &fixture.0,
+        &["--input", input.to_str().unwrap(), "--max-lines", "6"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        "１７\n２３\n３２\n１７\n２３\n３２\n".as_bytes()
+    );
+    let output = run(&fixture.0, &[]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("host unavailable: pointer input"));
+    for source in [
+        "0:0x20 1,2",
+        "0:bad 1,2,3",
+        "0:0x20 1,2,3\n0:0x20 4,5,6",
+        "0:0x20 1,2,3 trailing",
+    ] {
+        fs::write(&input, source).unwrap();
+        assert!(
+            !run(&fixture.0, &["--input", input.to_str().unwrap()])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
     let Some(root) = std::env::var_os("SYSTEM35_SAMPLES") else {
         eprintln!("SKIP real VM regression: SYSTEM35_SAMPLES is not set");
         return;
     };
-    if !cfg!(windows) {
-        eprintln!("SKIP real VM regression: ZZ3 needs the Windows desktop host");
-        return;
-    }
     let hashes = [
         "2fda9060fa41095086025009357c0df0c47674a5af8557acdc5ccfc88a059328",
         "6803ff7b17b1a06850f33f8ee5eff7b3b6f774fcd18293b6f3308addc4a668b7",
@@ -233,6 +262,10 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
                 "2ef02ebb282778cd2eaa13c71edc8b3a5d82d33056f66b53ae8fbc98f954c39c",
             ),
         ] {
+            let input =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kichikuou-input.txt");
+            let mut args = args;
+            args.extend(["--input", input.to_str().unwrap()]);
             let output = run(&directory, &args);
             assert!(output.status.success(), "{output:?}");
             assert_eq!(

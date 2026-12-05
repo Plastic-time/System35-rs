@@ -1,0 +1,10 @@
+# Zero-based ALD link and hexadecimal SCO offset, followed by x,y,buttons.
+# Each entry is reused whenever execution returns to that address.
+11:0x2dc 347,331,0
+11:0x2f5 347,331,16
+11:0x3b9 347,331,0
+9:0x60 347,331,0
+13:0x359 347,331,0
+13:0x370 347,331,0
+13:0xb26 347,331,0
+13:0x13f 347,331,32

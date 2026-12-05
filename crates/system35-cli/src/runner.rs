@@ -5,7 +5,6 @@ use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
 
 use encoding_rs::{Encoding, SHIFT_JIS};
-use sha2::{Digest, Sha256};
 use system35_core::ald::ArchiveSet;
 use system35_core::sco::{ExecutablePage, Opcode, expand_message};
 use system35_core::vm::{DEFAULT_STEP_LIMIT, Event, Host, Location, TraceKind, Vm};
@@ -18,9 +17,7 @@ struct TextHost {
     seed: u32,
     baseline: u32,
     display: [u16; 3],
-    title: bool,
-    title_clicks: usize,
-    map: bool,
+    pointers: Vec<(Location, [u16; 3])>,
 }
 
 impl TextHost {
@@ -31,9 +28,7 @@ impl TextHost {
             seed,
             baseline,
             display: [640, 480, 32],
-            title: false,
-            title_clicks: 0,
-            map: false,
+            pointers: Vec::new(),
         }
     }
 }
@@ -68,39 +63,53 @@ impl Host for TextHost {
         &mut self,
         location: Location,
     ) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
-        // The supported title screen has bitmap buttons, outside the text interface.
-        // Its fresh-install start button is rectangle 6 in the SCO data table.
-        let offsets = [0x2dc, 0x2f5, 0x3b9];
-        if self.title
-            && location.page == 11
-            && offsets.get(self.title_clicks) == Some(&location.offset)
-        {
-            let buttons = if self.title_clicks == 1 { 16 } else { 0 };
-            self.title_clicks += 1;
-            Ok([347, 331, buttons])
-        } else if self.map
-            && location
-                == (Location {
-                    page: 9,
-                    offset: 0x60,
-                })
-        {
-            Ok([347, 331, 0])
-        } else if self.map && location.page == 13 {
-            // Open the scenario's own context menu; it supplies the numbered choices.
-            match location.offset {
-                0x359 | 0x370 | 0xb26 => Ok([347, 331, 0]),
-                0x13f => Ok([347, 331, 32]),
-                _ => Err(system35_core::vm::ErrorKind::HostUnavailable(
-                    "pointer input",
-                )),
-            }
-        } else {
-            Err(system35_core::vm::ErrorKind::HostUnavailable(
+        self.pointers
+            .iter()
+            .find(|(at, _)| *at == location)
+            .map(|(_, value)| *value)
+            .ok_or(system35_core::vm::ErrorKind::HostUnavailable(
                 "pointer input",
             ))
-        }
     }
+}
+
+fn pointer_input(source: &str) -> Result<Vec<(Location, [u16; 3])>> {
+    let mut entries = Vec::new();
+    for (number, line) in source.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let invalid = || {
+            format!(
+                "input line {}: expected page:0xoffset x,y,buttons",
+                number + 1
+            )
+        };
+        let mut fields = line.split_whitespace();
+        let (page, offset) = fields
+            .next()
+            .and_then(|value| value.split_once(':'))
+            .ok_or_else(invalid)?;
+        let location = Location {
+            page: page.parse().map_err(|_| invalid())?,
+            offset: u32::from_str_radix(offset.strip_prefix("0x").unwrap_or(offset), 16)
+                .map_err(|_| invalid())?,
+        };
+        let values = fields
+            .next()
+            .ok_or_else(invalid)?
+            .split(',')
+            .map(str::parse::<u16>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+        let values: [u16; 3] = values.try_into().map_err(|_| invalid())?;
+        if fields.next().is_some() || entries.iter().any(|(at, _)| *at == location) {
+            return Err(invalid().into());
+        }
+        entries.push((location, values));
+    }
+    Ok(entries)
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
@@ -114,11 +123,17 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut seed = 1;
     let mut baseline = 0;
     let mut display = [640, 480, 32];
+    let mut pointers = Vec::new();
     let mut choices = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
         if option == "--trace" {
             trace = true;
+            continue;
+        }
+        if option == "--input" {
+            let path = args.next().ok_or("--input requires a file")?;
+            pointers = pointer_input(&fs::read_to_string(path)?)?;
             continue;
         }
         let value = args
@@ -207,6 +222,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
     host.display = display;
+    host.pointers = pointers;
     let mut out = BufWriter::new(io::stdout().lock());
     let result = execute(
         &mut archives,
@@ -260,18 +276,6 @@ fn execute(
         archives.write_entry(index, &mut bytes)?;
         let page =
             ExecutablePage::decode(&bytes).map_err(|error| format!("ALD link {link}: {error}"))?;
-        if link == 11 {
-            host.title = Sha256::digest(&bytes).as_slice()
-                == [
-                    0xf9, 0x1b, 0x04, 0x34, 0xe0, 0x95, 0xd9, 0x7b, 0x0f, 0x64, 0x08, 0xad, 0xb9,
-                    0x0a, 0xd6, 0x20, 0xd8, 0x10, 0x65, 0x86, 0x99, 0x75, 0x2b, 0xbd, 0xa4, 0x71,
-                    0xe9, 0xbb, 0x92, 0xb3, 0x49, 0xf1,
-                ];
-        }
-        if link == 13 {
-            host.map = format!("{:x}", Sha256::digest(&bytes))
-                == "b0703c9d437c8221f015ea1c2ea54d9c85b87120789b50815c012865aad681ff";
-        }
         if page.header.page_id as usize != link {
             return Err(format!(
                 "ALD link {link}: mismatching SCO page ID {}",

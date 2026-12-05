@@ -22,6 +22,7 @@ usage: system35 ald list <file.ald>...
        system35 sco text <file.ald>... [--encoding <code-page>]
        system35 run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]
                     [--seed N] [--clock-baseline N] [--step-limit N] [--encoding <code-page>]
+                    [--desktop W,H,BPP] [--input <file>]
 
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.

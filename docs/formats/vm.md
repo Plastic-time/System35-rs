@@ -144,21 +144,16 @@ implemented scenario control flow.
 | `LT`, `QT` | `0x422F6D`. | A missing slot zeros six contiguous words and writes v0=255. An existing slot writes year/month/day/hour/minute/second and v0=0. Virtual local time starts at 2000-01-01 plus the host's u32 millisecond clock. |
 | `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer, including 1920×1080×32 for the recorded environment. No platform query or subprocess is needed. |
 | `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
-| `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Only the startup/menu adapter below supplies values. Other pointer screens fail. |
+| `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Caller-provided input files supply values. Unmatched pointer locations fail. |
 
-**Derived Kichikuou adapter:** the title SCO is pinned by SHA-256
-`f91b0434e095d97b0f6408adb90ad620d810658699752bbda471e9bb92b349f1`.
-Its hitbox table at `0x1235` selects rectangle 6, center (347,331), for
-a fresh start. IM at link 11 `0x2DC`, `0x2F5`, `0x3B9` receives
-released/left/released states. Scenario initialization still executes.
-
-The map SCO is separately pinned by SHA-256
-`b0703c9d437c8221f015ea1c2ea54d9c85b87120789b50815c012865aad681ff`.
-IM at link 13 `0x359`, `0x370`, `0xB26` receives release; `0x13F`
-receives right-click. The link 9 `0x60` drawing poll receives release.
-This opens the scenario's own `$` menu. The adapter does not pick its
-option. Other map clicks, graphical menus and save screens are incomplete.
-All supplied IM results count as stubs.
+**Derived pointer-input boundary:** `--input <file>` supplies UTF-8 lines
+`page:0xoffset x,y,buttons`. Page numbers are zero-based ALD links; offsets
+are hexadecimal. Blank lines and `#` comments are allowed. Each address
+has one answer, reused on every visit. Duplicate addresses are rejected.
+Button masks use the native values (16 left, 32 right). An unmatched IM
+returns `HostUnavailable`. The terminal has no built-in game identity,
+coordinates or page offsets. All supplied IM results count as stubs.
+The [game inventory](../games/kichikuou-rance.md) describes its input fixture.
 
 **Observed desktop-result consumers:** on the covered startup paths, ZZ3 at
 link 11 `0x100B` writes v1/v2/v3. Width v1 has no read before its overwrite
