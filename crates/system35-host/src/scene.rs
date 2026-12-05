@@ -171,9 +171,10 @@ impl Scene {
             (b"G\x01", &[id, key]) => self.load(id, Some(key as u8), &mut image)?,
             (b"PC", &[mask]) => self.palette_control = mask & 7,
             ([b'P', mode @ (b'F' | b'W'), variant @ 0..=3], values) => {
+                // 0x41D0CB/0x41D200 keep only the low byte of each argument.
                 let (duration, _) = match values {
-                    &[duration] if *variant < 2 => (duration, 0),
-                    &[duration, interrupt] if *variant >= 2 => (duration, interrupt),
+                    &[duration] if *variant < 2 => (duration as u8, 0),
+                    &[duration, interrupt] if *variant >= 2 => (duration as u8, interrupt as u8),
                     _ => return Err(Error::Bounds("fade arguments")),
                 };
                 let target = if *variant & 1 == 0 {

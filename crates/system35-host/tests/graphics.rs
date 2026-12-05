@@ -207,6 +207,19 @@ fn black_and_white_fades_keep_logical_colours_until_a_fade_in() {
 }
 
 #[test]
+fn fade_durations_are_native_bytes_so_256_behaves_like_zero() {
+    let mut colors = [[7; 3]; 256];
+    colors[255] = [1, 2, 3];
+    for opcode in [&b"PF\x01"[..], b"PW\x01"] {
+        let mut scene = Scene::with_palette(colors).unwrap();
+        command(&mut scene, opcode, &[256]);
+        assert_eq!(scene.palette()[255], [1, 2, 3], "{opcode:?}");
+        command(&mut scene, b"PF\x03", &[1, 256]);
+        assert_eq!(scene.palette()[0], [0; 3]);
+    }
+}
+
+#[test]
 fn j_positions_have_one_shot_precedence_relative_offsets_and_explicit_reset() {
     let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
     command(&mut scene, b"J\x02", &[10, 10]);

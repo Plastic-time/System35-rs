@@ -57,8 +57,9 @@ cache path; it has no additional implemented picture effect here.
 **Observed:** PF/PW dispatch is `0x41CFCB` (`PF` branch `0x41D0C6`,
 `PW` branch `0x41D1FB`). Even selectors fade toward the logical palette;
 odd selectors fade toward black for PF or white for PW. Selectors 2/3 also
-read the input-break argument. Return values are written to v0.
-The no-input completed result is zero.
+read the input-break argument. Both arguments are stored as bytes
+(`0x41D0CB`, `0x41D16F`), so a duration of 256 behaves like zero.
+Return values are written to v0. The no-input completed result is zero.
 
 The shared fade loop is `0x417897`. A nonzero duration has eight steps.
 For step s in 1..8, each channel is:
