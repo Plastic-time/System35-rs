@@ -61,10 +61,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error)
-            if error.downcast_ref::<io::Error>().is_some_and(|error| {
-                error.kind() == io::ErrorKind::BrokenPipe
-                    || (cfg!(windows) && error.raw_os_error() == Some(232))
-            }) =>
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe) =>
         {
             ExitCode::SUCCESS
         }
