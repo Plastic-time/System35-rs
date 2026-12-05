@@ -492,8 +492,12 @@ its target marks again. Raw/unread bytes borrow their original source span.
 This trades repeated parsing CPU for lower retained memory.
 
 `Instructions::edit(index, closure)` materializes and retains only explicitly
-edited models. Repeated edits to one index replace that model. Iteration
-does not populate a page-wide cache. Edited operands remain subject to the
+edited models. A repeated edit of one index applies to the stored model.
+Edits are kept sorted by index, so each new edit is an ordered insert. Many
+edits in descending index order cost quadratic time: 200,000 such edits on a
+4 MB page took 45 s, while editing every record of the largest Japanese page
+(7,777 records) takes about 33 ms. Iteration does not populate a page-wide
+cache. Edited operands remain subject to the
 checked encoder's length and decode-equivalence checks. Allocations made
 inside a caller's edit closure remain the caller's responsibility.
 
