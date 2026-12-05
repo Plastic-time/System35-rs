@@ -113,3 +113,52 @@ game fixture uses 1/1, as measured by the original on modern hardware.
 These answers live in the input file because they belong to one game's
 scenario addresses. Without them, those reads use the virtual clock, and
 branches that depend on the benchmark result can differ from the original.
+
+## Play in a window
+
+```text
+system35 play <game-data-dir>
+system35 play <game-data-dir> --font "MS PGothic" --seed 1
+system35 play <game-data-dir> --runtime <SYSTEM35.EXE>
+```
+
+`play` requires Windows and the complete G and S ALD sets. It presents the
+viewport in a resizable window, initially at 1:1 size. Resizing uses the
+original's nearest-color stretch independently in each direction.
+The title screen accepts mouse clicks. On the strategy map, right-click
+opens the menu, left-click selects an option after release, and right-click
+cancels. The menu outline follows the pointer. The original's keyboard
+bits and menu behavior are documented in [desktop input](formats/desktop.md).
+
+The desktop host uses real `GetTickCount` time for timers, fades, reveals
+and waits. Its default seed and clock origin come from that clock.
+`--seed` and `--clock-baseline` override the initial values. `--input` can
+override individual pointer or benchmark answers using the same format
+as `run`; other input comes from the window. `--step-limit` still guards
+silent execution, while live input polls allow the player to wait.
+`run` and `render` retain their virtual clock and input-file behavior.
+
+The default font is MS PGothic, with the same strict installed-face check
+as `render`. A's built-in 16×16 wait marker is read from the player's
+matching Japanese `SYSTEM35.EXE`. `--runtime` selects this file explicitly;
+otherwise the data directory and its parent are checked for that name.
+Its full build hash is verified. The file is read as data. No copy of the
+marker or a font is bundled. An A command without that resource fails
+clearly. Other custom bitmap characters remain incomplete.
+
+For a displayed checkpoint, combine `--at` with `--out`:
+
+```text
+system35 play <game-data-dir> --at message:1 --out message.png
+```
+
+The checkpoint syntax matches `render`. The PNG contains the logical
+displayed viewport, including the current menu highlight. The window
+keeps displaying it until closed. Output paths follow `render`'s existing
+file and failure-cleanup rules. `--trace` prints numeric input, drawing
+and checkpoint boundaries to stderr.
+
+The desktop dependency is optional. A headless CLI build uses
+`cargo build -p system35-cli --no-default-features`; it has no dependency
+on `system35-desktop`. Audio, persistent saves, settings and the native
+application menu remain incomplete.

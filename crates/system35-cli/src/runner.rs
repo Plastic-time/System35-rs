@@ -42,6 +42,14 @@ impl TextHost {
         self.input = parse_input(&fs::read_to_string(path)?)?;
         Ok(())
     }
+
+    pub(super) fn pointer_override(&self, location: Location) -> Option<[u16; 3]> {
+        self.input
+            .pointers
+            .iter()
+            .find(|(at, _)| *at == location)
+            .map(|(_, value)| *value)
+    }
 }
 
 impl Host for TextHost {
@@ -81,11 +89,7 @@ impl Host for TextHost {
         &mut self,
         location: Location,
     ) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
-        self.input
-            .pointers
-            .iter()
-            .find(|(at, _)| *at == location)
-            .map(|(_, value)| *value)
+        self.pointer_override(location)
             .ok_or(system35_core::vm::ErrorKind::HostUnavailable(
                 "pointer input",
             ))

@@ -1,0 +1,106 @@
+#![cfg(feature = "desktop")]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn play(path: &Path, args: &[&str]) -> Output {
+    Command::new(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+    )
+    .arg("play")
+    .arg(path)
+    .args(args)
+    .output()
+    .unwrap()
+}
+
+#[test]
+fn play_rejects_bad_or_repeated_options_without_opening_a_window() {
+    for args in [
+        vec!["--seed", "no"],
+        vec!["--seed", "1", "--seed", "2"],
+        vec!["--font"],
+        vec!["--step-limit", "0"],
+        vec!["--at", "message:0"],
+        vec!["--at", "title"],
+        vec!["--out", "frame.png"],
+        vec!["--at", "title", "--out", "frame.ald"],
+        vec!["--unknown", "1"],
+    ] {
+        let output = play(Path::new("absent-play-data"), &args);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!error.contains("ALD volumes"), "{error}");
+        assert!(!error.contains("No such file"), "{error}");
+    }
+}
+
+#[cfg(windows)]
+#[path = "../../system35-core/tests/support/mod.rs"]
+mod support;
+
+#[cfg(windows)]
+#[test]
+fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
+        eprintln!("SKIP play window: isolated test desktop is not set");
+        return;
+    }
+    match system35_host::font::Font::new() {
+        Ok(_) => {}
+        Err(system35_host::font::Error::FontUnavailable(face)) => {
+            eprintln!("SKIP play: font {face} is not installed");
+            return;
+        }
+        Err(error) => panic!("cannot initialize play font: {error}"),
+    }
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let directory = std::env::temp_dir().join(format!(
+        "system35-play-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&directory).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    let body = b"CF\x40\x7f\x40\x7f\x44\x7f\x44\x7f\x40\x7fZZ\0";
+    let mut scenario = b"S350".to_vec();
+    scenario.extend(32u32.to_le_bytes());
+    scenario.extend((32 + body.len() as u32).to_le_bytes());
+    scenario.resize(32, 0);
+    scenario.extend(body);
+    fs::write(
+        directory.join("testSA.ALD"),
+        support::fixture(1, &[(b"tiny.SCO", &scenario)], &[(1, 1)], true),
+    )
+    .unwrap();
+    // This scenario never loads an image; it draws a synthetic fill.
+    fs::write(
+        directory.join("testGA.ALD"),
+        support::fixture(1, &[(b"unused.PMS", b"")], &[(1, 1)], true),
+    )
+    .unwrap();
+    let output = play(&directory, &["--seed", "1"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    let destination = directory.join("never.png");
+    let output = play(
+        &directory,
+        &["--at", "message:1", "--out", destination.to_str().unwrap()],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("halted before play checkpoint"));
+    assert!(!destination.exists());
+}

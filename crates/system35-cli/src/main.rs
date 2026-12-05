@@ -10,6 +10,8 @@ use encoding_rs::SHIFT_JIS;
 
 mod extract;
 mod input;
+#[cfg(feature = "desktop")]
+mod play;
 mod render;
 mod runner;
 mod scenario;
@@ -28,6 +30,9 @@ usage: system35 ald list <file.ald>...
                        --out <file.png> [--input <file>] [--choices 1,2,1] [--font <face>]
                        [--highlight N]
                        [--seed N] [--clock-baseline N] [--step-limit N]
+       system35 play <game-data-dir> [--font <face>] [--seed N] [--input <file>]
+                     [--clock-baseline N] [--step-limit N] [--runtime <SYSTEM35.EXE>] [--trace]
+                     [--at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT] --out <file.png>]
 
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
@@ -51,6 +56,12 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [command, inputs @ ..] if command == "run" => runner::run(inputs),
         [command, inputs @ ..] if command == "render" => render::run(inputs),
+        #[cfg(feature = "desktop")]
+        [command, inputs @ ..] if command == "play" => play::run(inputs),
+        #[cfg(not(feature = "desktop"))]
+        [command, ..] if command == "play" => {
+            Err("this build omits desktop presentation; enable the desktop feature".into())
+        }
         [group, command, inputs @ ..]
             if group == "ald" && command == "list" && !inputs.is_empty() =>
         {

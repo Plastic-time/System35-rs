@@ -15,7 +15,7 @@ use system35_host::{Error, Scene};
 use crate::{Result, input, runner::TextHost};
 
 #[derive(Debug, PartialEq, Eq)]
-enum At {
+pub(super) enum At {
     Title,
     Message(usize),
     Choice(usize),
@@ -23,7 +23,7 @@ enum At {
 }
 
 impl At {
-    fn parse(value: &str) -> Result<Self> {
+    pub(super) fn parse(value: &str) -> Result<Self> {
         let positive = |value: &str| {
             value
                 .parse::<usize>()
@@ -98,31 +98,7 @@ impl Host for RenderHost {
     ) -> std::result::Result<GraphicResult, ErrorKind> {
         let images = &mut self.images;
         self.scene
-            .command(op, values, |id| {
-                let Some(index) = images
-                    .entries()
-                    .position(|entry| entry.link.index == usize::from(id) - 1)
-                else {
-                    return Ok(None);
-                };
-                let length = images
-                    .entry(index)
-                    .ok_or(Error::Bounds("image entry"))?
-                    .size;
-                let length =
-                    usize::try_from(length).map_err(|_| Error::Bounds("image file size"))?;
-                if length > image::MAX_PIXELS * 2 + 4096 {
-                    return Err(Error::Bounds("image file size"));
-                }
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(length)
-                    .map_err(|_| Error::Allocation)?;
-                images
-                    .write_entry(index, &mut bytes)
-                    .map_err(|error| Error::Io(std::io::Error::other(error)))?;
-                image::decode(&bytes).map(Some).map_err(Error::Image)
-            })
+            .command(op, values, |id| load_image(images, id))
             .map_err(|error| {
                 let kind = if matches!(error, Error::Unsupported(_)) {
                     ErrorKind::Unimplemented(op)
@@ -183,6 +159,39 @@ impl Host for RenderHost {
         }
         self.environment.pointer(at)
     }
+}
+
+pub(super) fn load_image(
+    images: &mut ArchiveSet<File>,
+    id: u16,
+) -> std::result::Result<Option<image::IndexedImage>, Error> {
+    let Some(link) = id.checked_sub(1) else {
+        return Ok(None);
+    };
+    let Some(index) = images
+        .entries()
+        .position(|entry| entry.link.index == usize::from(link))
+    else {
+        return Ok(None);
+    };
+    let length = usize::try_from(
+        images
+            .entry(index)
+            .ok_or(Error::Bounds("image entry"))?
+            .size,
+    )
+    .map_err(|_| Error::Bounds("image file size"))?;
+    if length > image::MAX_PIXELS * 2 + 4096 {
+        return Err(Error::Bounds("image file size"));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| Error::Allocation)?;
+    images
+        .write_entry(index, &mut bytes)
+        .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    image::decode(&bytes).map(Some).map_err(Error::Image)
 }
 
 pub fn run(args: &[OsString]) -> Result<u8> {
@@ -380,14 +389,14 @@ pub fn run(args: &[OsString]) -> Result<u8> {
 
 /// The PNG is created before the VM runs, so an unusable path fails at
 /// once. A render that does not finish removes the file again.
-struct Output<'a> {
+pub(super) struct Output<'a> {
     path: &'a Path,
     file: Option<File>,
     written: bool,
 }
 
 impl<'a> Output<'a> {
-    fn create(path: &'a Path) -> Result<Self> {
+    pub(super) fn create(path: &'a Path) -> Result<Self> {
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(file) => Ok(Self {
                 path,
@@ -403,7 +412,7 @@ impl<'a> Output<'a> {
         }
     }
 
-    fn finish(mut self, frame: &system35_host::Frame) -> Result<()> {
+    pub(super) fn finish(mut self, frame: &system35_host::Frame) -> Result<()> {
         let file = self.file.take().ok_or("render output already written")?;
         frame.write_png(file)?;
         self.written = true;
