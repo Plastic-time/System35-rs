@@ -278,6 +278,25 @@ fn encoder_rejects_models_whose_bytes_match_but_whose_kind_differs() {
 }
 
 #[test]
+fn a_second_edit_of_the_same_instruction_builds_on_the_first() {
+    let bytes = fixture(b"X\x41\x7fA");
+    let mut page = Page::decode(&bytes).unwrap();
+    for _ in 0..2 {
+        edit_command(&mut page, 0, |operands| {
+            let Operand::Expression(expr) = &mut operands[0] else {
+                panic!()
+            };
+            let Token::Integer { value, .. } = &mut expr.tokens[0] else {
+                panic!()
+            };
+            *value += 1;
+        });
+    }
+    let encoded = page.encode().unwrap();
+    assert_eq!(&encoded[32..], b"X\x43\x7fA");
+}
+
+#[test]
 fn encoder_errors_name_the_instruction_and_the_field_that_cannot_be_written() {
     let bytes = fixture(b"RRRRX\x41\x7fA");
     let mut page = Page::decode(&bytes).unwrap();
