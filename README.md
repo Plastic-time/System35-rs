@@ -5,7 +5,7 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M2 done; M3 graphics in progress. Windows `play` opens a
+**Status:** M3 graphics done. Windows `play` opens a
 resizable window with mouse input, timed palette fades, reveals and waits.
 The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
 scenarios in the terminal. Both Japanese sets reach the first menu and one
@@ -33,7 +33,7 @@ The desktop dependency is optional; headless builds use `--no-default-features`.
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
-4. **M3 graphics (in progress)**: indexed rendering, fonts, Windows input and timed drawing.
+4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
 6. **M5 saves, menus, settings.**
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.

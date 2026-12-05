@@ -52,8 +52,9 @@ Desktop answers default to 640×480×32 on every platform. Use
 `--desktop W,H,BPP` to reproduce a recorded comparison environment.
 
 See [VM semantics and substitutions](formats/vm.md) and the
-[tested game paths](games/kichikuou-rance.md). Interactive graphics, audio, complete
-menus, persistent saves and a full playthrough are incomplete.
+[tested game paths](games/kichikuou-rance.md). `run` itself draws nothing; see
+[play in a window](#play-in-a-window). Audio, application menus, persistent
+saves and a full playthrough are incomplete.
 
 ## Render indexed frames
 
