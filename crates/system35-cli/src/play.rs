@@ -90,6 +90,9 @@ fn poll_key(
             thread::sleep(Duration::from_millis(1));
         }
     }
+    if !window.active() {
+        mask = 0;
+    }
     state.sampled(mask);
     Ok(mask)
 }
@@ -424,7 +427,8 @@ impl Host for PlayHost {
                 return Err(ErrorKind::HostUnavailable("window closed"));
             }
             let keys = self.window.key(3);
-            let mouse = self.window.pointer()[2];
+            // Y3 samples captured buttons even when the pointer left the client.
+            let mouse = self.window.key(2);
             input |= (keys | mouse) & 48;
             if self.break_wait && input != 0 {
                 break;
