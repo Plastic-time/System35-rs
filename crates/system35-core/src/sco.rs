@@ -110,6 +110,48 @@ pub struct Header<'a> {
     pub padding: &'a [u8],
 }
 
+impl<'a> Header<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
+        let mut c = Cursor {
+            bytes,
+            pos: 0,
+            page: None,
+        };
+        let m = c.take(4, "magic")?;
+        let magic = [m[0], m[1], m[2], m[3]];
+        if &magic != b"S350" {
+            return Err(c.error(0, ErrorKind::UnsupportedMagic(magic)));
+        }
+        let header_size = c.dword()?;
+        let file_size = c.dword()?;
+        let page_id = c.dword()?;
+        c.page = Some(page_id);
+        if file_size as u64 != bytes.len() as u64 {
+            return Err(c.error(
+                8,
+                ErrorKind::InvalidHeader("file size does not match input"),
+            ));
+        }
+        if header_size != 32 {
+            return Err(c.error(4, ErrorKind::InvalidHeader("unobserved S350 header size")));
+        }
+        let name_length = usize::from(c.word()?);
+        if name_length > header_size as usize - c.pos {
+            return Err(c.error(16, ErrorKind::InvalidHeader("name exceeds header")));
+        }
+        let name = c.take(name_length, "source name")?;
+        let padding = c.take(header_size as usize - c.pos, "header padding")?;
+        Ok(Self {
+            magic,
+            header_size,
+            file_size,
+            page_id,
+            name,
+            padding,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Opcode {
     bytes: [u8; 3],
@@ -219,6 +261,96 @@ pub struct Page<'a> {
     pub instructions: Instructions<'a>,
 }
 
+/// A bounded page decoded one instruction at a time using runtime variables.
+/// Unlike the static page model, unreachable bytes need not have a fixed layout.
+pub struct ExecutablePage<'a> {
+    pub header: Header<'a>,
+    bytes: &'a [u8],
+}
+
+impl<'a> ExecutablePage<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
+        Ok(Self {
+            header: Header::decode(bytes)?,
+            bytes,
+        })
+    }
+
+    pub fn data(&self, offset: u32, length: usize) -> Result<&'a [u8], Error> {
+        body_data(&self.header, self.bytes, offset, length)
+    }
+
+    /// Decode at the native cursor. Choice state is supplied by the VM and is
+    /// never reset by loading a page. Variable lookup must use runtime values.
+    pub fn instruction(
+        &self,
+        offset: u32,
+        choice_open: bool,
+        mut variable: impl FnMut(u16) -> Option<u16>,
+    ) -> Result<InstructionModel<'a>, Error> {
+        self.data(offset, 1)?;
+        let start = offset as usize;
+        let mut c = Cursor {
+            bytes: self.bytes,
+            pos: start,
+            page: Some(self.header.page_id),
+        };
+        let mut unread = &self.bytes[start..start];
+        let first = self.bytes[start];
+        let kind = if first == b' ' || first >= 0x80 {
+            while c.pos < self.bytes.len()
+                && (self.bytes[c.pos] == b' ' || self.bytes[c.pos] >= 0x80)
+            {
+                if is_lead(c.byte()?) {
+                    c.take(1, "message")
+                        .map_err(|_| c.error(start, ErrorKind::UnterminatedMessage))?;
+                }
+            }
+            if c.pos == self.bytes.len() {
+                return Err(c.error(start, ErrorKind::UnterminatedMessage));
+            }
+            InstructionKind::Message {
+                bytes: &self.bytes[start..c.pos],
+                choice: choice_open,
+            }
+        } else {
+            read_command(
+                &mut c,
+                &mut { choice_open },
+                &mut unread,
+                Some(&mut variable),
+            )?
+        };
+        Ok(InstructionModel {
+            offset,
+            kind,
+            raw: &self.bytes[start..c.pos],
+            unread,
+        })
+    }
+}
+
+fn body_data<'a>(
+    header: &Header<'_>,
+    bytes: &'a [u8],
+    offset: u32,
+    length: usize,
+) -> Result<&'a [u8], Error> {
+    let start = offset as usize;
+    let error = || Error {
+        page: Some(header.page_id),
+        offset: start,
+        kind: ErrorKind::InvalidTarget(offset),
+    };
+    if start < header.header_size as usize {
+        return Err(error());
+    }
+    start
+        .checked_add(length)
+        .and_then(|end| bytes.get(start..end))
+        .ok_or_else(error)
+}
+
 struct Cursor<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -280,54 +412,17 @@ impl<'a> Cursor<'a> {
 impl<'a> Page<'a> {
     /// Read a bounded body span for commands that address scenario data.
     pub fn data(&self, offset: u32, length: usize) -> Result<&'a [u8], Error> {
-        let start = offset as usize;
-        let end = start.checked_add(length);
-        if start < self.header.header_size as usize {
-            return Err(self.encoding_error(start, ErrorKind::InvalidTarget(offset)));
-        }
-        end.and_then(|end| self.instructions.source.get(start..end))
-            .ok_or_else(|| self.encoding_error(start, ErrorKind::InvalidTarget(offset)))
+        body_data(&self.header, self.instructions.source, offset, length)
     }
 
     pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
+        let header = Header::decode(bytes)?;
         let mut c = Cursor {
             bytes,
-            pos: 0,
-            page: None,
+            pos: header.header_size as usize,
+            page: Some(header.page_id),
         };
-        let m = c.take(4, "magic")?;
-        let magic = [m[0], m[1], m[2], m[3]];
-        if &magic != b"S350" {
-            return Err(c.error(0, ErrorKind::UnsupportedMagic(magic)));
-        }
-        let header_size = c.dword()?;
-        let file_size = c.dword()?;
-        let page_id = c.dword()?;
-        c.page = Some(page_id);
-        if file_size as u64 != bytes.len() as u64 {
-            return Err(c.error(
-                8,
-                ErrorKind::InvalidHeader("file size does not match input"),
-            ));
-        }
-        if header_size != 32 {
-            return Err(c.error(4, ErrorKind::InvalidHeader("unobserved S350 header size")));
-        }
-        let name_length = usize::from(c.word()?);
-        if name_length > header_size as usize - c.pos {
-            return Err(c.error(16, ErrorKind::InvalidHeader("name exceeds header")));
-        }
-        let name = c.take(name_length, "source name")?;
-        let padding = c.take(header_size as usize - c.pos, "header padding")?;
-        let header = Header {
-            magic,
-            header_size,
-            file_size,
-            page_id,
-            name,
-            padding,
-        };
-        let instructions = decode_body(&mut c, header_size as usize)?;
+        let instructions = decode_body(&mut c, header.header_size as usize)?;
         Ok(Self {
             header,
             instructions,
@@ -480,6 +575,7 @@ fn read_command<'a>(
     c: &mut Cursor<'a>,
     menu: &mut bool,
     unread: &mut &'a [u8],
+    mut variables: Option<&mut dyn FnMut(u16) -> Option<u16>>,
 ) -> Result<InstructionKind<'a>, Error> {
     let start = c.pos;
     let opcode = opcodes::read(c)?;
@@ -493,7 +589,16 @@ fn read_command<'a>(
         }
         b"O" | b"SV" => {
             let first = expression::read(c)?;
-            let value = first.constant();
+            let value = match variables.as_mut() {
+                Some(lookup) => first.evaluate(&mut **lookup),
+                None => first.constant(),
+            };
+            if variables.is_some() && value.is_none() {
+                return Err(c.error(
+                    start,
+                    ErrorKind::InvalidOperand("unavailable runtime variable"),
+                ));
+            }
             push_operand(&mut operands, Operand::Expression(first), c)?;
             let reference = value.map(|value| {
                 if opcode.bytes() == b"SV" {
@@ -517,7 +622,10 @@ fn read_command<'a>(
         }
         [b'G', mode] if !matches!(*mode, 0 | 1 | b'S') => {
             let first = expression::read(c)?;
-            let value = first.constant();
+            let value = match variables.as_mut() {
+                Some(lookup) => first.evaluate(&mut **lookup),
+                None => first.constant(),
+            };
             push_operand(&mut operands, Operand::Expression(first), c)?;
             match value {
                 Some(0) => {
@@ -534,7 +642,10 @@ fn read_command<'a>(
         }
         b"EE" | b"EG" => {
             let first = expression::read(c)?;
-            let index = first.constant();
+            let index = match variables.as_mut() {
+                Some(lookup) => first.evaluate(&mut **lookup),
+                None => first.constant(),
+            };
             push_operand(&mut operands, Operand::Expression(first), c)?;
             match index {
                 Some(0..=20) => {
@@ -571,7 +682,7 @@ fn read_command<'a>(
         }
     }
 
-    if opcode.bytes() == b"ZZ\0" {
+    if opcode.bytes() == b"ZZ\0" && variables.is_none() {
         *unread = c.take(2, "unread ZZ0 bytes")?;
         if *unread != b"\x40\x7f" {
             return Err(c.error(
@@ -635,7 +746,7 @@ fn decode_body<'a>(c: &mut Cursor<'a>, header_size: usize) -> Result<Instruction
         } else {
             let mut unread = &c.bytes[start..start];
             let InstructionKind::Command { opcode, operands } =
-                read_command(c, &mut menu, &mut unread)?
+                read_command(c, &mut menu, &mut unread, None)?
             else {
                 unreachable!()
             };

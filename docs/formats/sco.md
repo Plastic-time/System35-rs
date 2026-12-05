@@ -542,7 +542,21 @@ a typed `AllocationFailed`; under 256 MiB it decodes all records successfully.
 Unit tests also cover count bounds before allocation and capacity-overflow
 errors. Other allocation-failure paths have not been exhaustively injected.
 
-## Limits
+## Runtime decoding
+
+`ExecutablePage` validates the shared `Header` and borrows the source bytes.
+It decodes only the instruction requested by the VM, through the same opcode,
+operand and CALI readers as the static page model. Variable lookup resolves
+the operand count of G2+, EE/EG and O/SV at that instruction. The caller
+supplies the global choice-open flag, including after a page change.
+Unreachable bytes are not interpreted. Every requested span is still bounded
+by the actual input length; this does not emulate native invalid pointers.
+
+The runtime reader consumes no operand or encoded suffix for ZZ0. The static
+model continues to retain and validate the observed unread `40 7f` bytes for
+byte-identical re-encoding. Neither reader evaluates those bytes as CALI.
+
+## Static decoder limits
 
 - Only the pinned Japanese runtime and two scenario archives are covered.
 - SCO execution, dynamic H/X output, ZH rendering state, native error effects,

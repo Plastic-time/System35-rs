@@ -170,7 +170,7 @@ impl<'a> Instructions<'a> {
         }
         let mut unread = &self.source[start..start];
         let kind = match record.class() {
-            COMMAND => read_command(&mut c, &mut (record.flags & CHOICE != 0), &mut unread)?,
+            COMMAND => read_command(&mut c, &mut (record.flags & CHOICE != 0), &mut unread, None)?,
             MESSAGE => InstructionKind::Message {
                 bytes: &self.source[start..end],
                 choice: record.flags & CHOICE != 0,
