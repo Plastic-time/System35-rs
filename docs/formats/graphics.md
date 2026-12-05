@@ -54,6 +54,8 @@ Windows for reserved entries 0..9 and 246..255. It explicitly sets index 0
 to black and 15, 246 and 255 to white. Indices 10..246 have PC_NOCOLLAPSE.
 `0x417FBC` translates drawing colour 255 to index 246. The font path retains
 GDI's colour translation when palette entries share an RGB value.
+The renderer reads the reserved entries from the current display, as the
+original does, so those twenty colours can differ between display modes.
 
 **Observed:** `PC` stores its value masked with 7 at `0x4233C4`.
 Bit 0 enables pixel loading; bit 1 enables palette loading. PMS palette
@@ -97,12 +99,16 @@ window presentation remain incomplete.
 `0x42175A` saves pixels when requested, fills unless the keep argument is
 set, then draws the frame. Its seven outline distances are 7..1, using
 background, foreground, foreground, background, foreground, background,
-background (`0x421487`).
+background (`0x421487`). The original logs a warning and clamps
+out-of-range B1..B4 arguments in `0x41B8C0`; the renderer returns an error
+for a slot outside 1..100 instead.
 
-**Observed:** `Y1,0` clears the selected message window; a nonzero second
-argument preserves its interior. R resets to that window after the bottom
-edge. ZC selectors 1..6 set message text, choice text, choice frame, choice
-background, message frame and message background colours. ZM and ZS select
+**Observed:** `Y1,0` (Y dispatch `0x41E0CC`) clears the selected message
+window; a nonzero second argument preserves its interior. R resets to that
+window after the bottom edge. The Z commands dispatch at `0x41E55E`.
+ZC selectors 1..6 (jump table `0x41E64A`) set message text, choice text,
+choice frame, choice background, message frame and message background
+colours, stored as words at `0x4358BE`..`0x4358C8`. ZM and ZS select
 message and option font sizes. ZE (`0x421F00`) sets the flag at
 `0x4383A4` that clears the message window when a menu closes (`0x422061`).
 The flag starts at 1, so menus clear the window until `ZE 0`.
