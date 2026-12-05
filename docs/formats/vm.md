@@ -141,7 +141,7 @@ implemented scenario control flow.
 | `LP` | Missing-file branch, `0x422ECF`. | Evaluate operands, write v0=255 and leave the destination untouched. |
 | `LT`, `QT` | Missing-file branch, `0x422F6D`. | Zero six contiguous words at the resolved destination, then write v0=255. |
 | `QD` | Successful save returns v0=1, `0x423080`. | Report success without writing a save. Later queries still use the absent-save policy. Persistence is incomplete. |
-| `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Query the actual Windows desktop and write width, height and depth as three contiguous words. Cache the metrics. An unavailable platform fails. |
+| `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer, including 1920×1080×32 for the recorded environment. No platform query or subprocess is needed. |
 | `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
 | `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Only the startup/menu adapter below supplies values. Other pointer screens fail. |
 
@@ -158,6 +158,17 @@ receives right-click. The link 9 `0x60` drawing poll receives release.
 This opens the scenario's own `$` menu. The adapter does not pick its
 option. Other map clicks, graphical menus and save screens are incomplete.
 All supplied IM results count as stubs.
+
+**Observed desktop-result consumers:** on the covered startup paths, ZZ3 at
+link 11 `0x100B` writes v1/v2/v3. Width v1 has no read before its overwrite
+in the hitbox routine beginning at `0xF76` (the assignment is `0xF7B`);
+height v2 has no read before its overwrite at `0x2F0`.
+Depth v3 is read twice in the single expression at `0x1010`:
+`(v671 < 210) * (v3 != 8) + (v3 == 8)`. There are no other reads of these
+ZZ3 values on these paths. Both 32-bpp answers take the same depth branch;
+the width and height do not affect it. This does not establish identical
+behavior for every desktop depth or scenario path. A missing capability
+in a different host returns `HostUnavailable`, separately from memory bounds.
 
 **Inferred environment:** the virtual clock, seed and absence of key presses
 define a reproducible terminal run. They are not measurements of native
@@ -195,4 +206,4 @@ diagnostic dialogs and unchecked-memory behavior; unimplemented commands;
 cross-page data reads; delayed glyph layout; pixels and audio; persistent
 saves/settings; and a full playthrough. Static M1 decoding still requires
 constant-dependent layouts. Runtime decoding handles the reached dynamic
-forms. Non-Windows desktop queries have no host implementation yet.
+forms. Desktop values are portable host answers, not native measurements.

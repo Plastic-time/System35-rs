@@ -26,6 +26,7 @@ pub enum ErrorKind {
     Operand,
     Expression,
     Bounds(&'static str),
+    HostUnavailable(&'static str),
     Allocation(&'static str),
     Stack(&'static str),
     StepLimit(u64),
@@ -53,6 +54,7 @@ impl fmt::Display for Error {
             ErrorKind::Operand => f.write_str("invalid decoded operands"),
             ErrorKind::Expression => f.write_str("invalid expression or variable index"),
             ErrorKind::Bounds(field) => write!(f, "out of bounds: {field}"),
+            ErrorKind::HostUnavailable(capability) => write!(f, "host unavailable: {capability}"),
             ErrorKind::Allocation(field) => write!(f, "cannot allocate {field}"),
             ErrorKind::Stack(reason) => write!(f, "invalid call stack: {reason}"),
             ErrorKind::StepLimit(limit) => write!(f, "{limit} steps without a message or choice"),
@@ -72,14 +74,14 @@ pub trait Host {
     fn random(&mut self, upper: u16) -> u16;
     fn draw(&mut self, _: &TextDraw) {}
     fn desktop(&mut self) -> Result<[u16; 3], ErrorKind> {
-        Err(ErrorKind::Bounds("desktop metrics unavailable"))
+        Err(ErrorKind::HostUnavailable("desktop metrics"))
     }
     /// Logical client coordinates and the native button mask (16 left, 32 right).
     fn pointer(&mut self, _: Location) -> Result<[u16; 3], ErrorKind> {
-        Err(ErrorKind::Bounds("pointer input unavailable"))
+        Err(ErrorKind::HostUnavailable("pointer input"))
     }
     fn key(&mut self, _: u16) -> Result<u16, ErrorKind> {
-        Err(ErrorKind::Bounds("key input unavailable"))
+        Err(ErrorKind::HostUnavailable("key input"))
     }
 }
 

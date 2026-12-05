@@ -489,3 +489,16 @@ fn zero_word_restore_preserves_a_nonempty_block_and_discards_an_empty_marker() {
     execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
     assert_eq!(vm.variable(20).unwrap(), 1);
 }
+
+#[test]
+fn missing_host_capabilities_are_not_memory_bounds_errors() {
+    for body in [
+        b"ZZ\x03\x81\x7f".as_slice(),
+        b"IM\x81\x7f\x82\x7f",
+        b"IK\0",
+    ] {
+        let mut vm = Vm::new(20).unwrap();
+        let error = execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap_err();
+        assert!(error.to_string().contains("host unavailable:"), "{error}");
+    }
+}

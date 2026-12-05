@@ -17,7 +17,7 @@ struct TextHost {
     random: u32,
     seed: u32,
     baseline: u32,
-    display: Option<[u16; 3]>,
+    display: [u16; 3],
     title: bool,
     title_clicks: usize,
     map: bool,
@@ -30,7 +30,7 @@ impl TextHost {
             random: seed,
             seed,
             baseline,
-            display: None,
+            display: [640, 480, 32],
             title: false,
             title_clicks: 0,
             map: false,
@@ -62,13 +62,7 @@ impl Host for TextHost {
         ((f64::from(self.random) * f64::from(upper) / 2147483647.0 + 1.0) as u32) as u16
     }
     fn desktop(&mut self) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
-        if let Some(display) = self.display {
-            return Ok(display);
-        }
-        let display = desktop_metrics()
-            .map_err(|_| system35_core::vm::ErrorKind::Bounds("desktop metrics unavailable"))?;
-        self.display = Some(display);
-        Ok(display)
+        Ok(self.display)
     }
     fn pointer(
         &mut self,
@@ -97,60 +91,16 @@ impl Host for TextHost {
             match location.offset {
                 0x359 | 0x370 | 0xb26 => Ok([347, 331, 0]),
                 0x13f => Ok([347, 331, 32]),
-                _ => Err(system35_core::vm::ErrorKind::Bounds(
-                    "pointer input unavailable",
+                _ => Err(system35_core::vm::ErrorKind::HostUnavailable(
+                    "pointer input",
                 )),
             }
         } else {
-            Err(system35_core::vm::ErrorKind::Bounds(
-                "pointer input unavailable",
+            Err(system35_core::vm::ErrorKind::HostUnavailable(
+                "pointer input",
             ))
         }
     }
-}
-
-#[cfg(windows)]
-fn desktop_metrics() -> Result<[u16; 3]> {
-    use std::os::windows::process::CommandExt;
-    let script = r#"Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class System35Display {
-    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
-    [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
-    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr window);
-    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr window, IntPtr dc);
-    [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr dc, int index);
-}
-'@
-$window = [System35Display]::GetDesktopWindow()
-$rect = New-Object System35Display+Rect
-if (-not [System35Display]::GetClientRect($window, [ref]$rect)) { exit 1 }
-$dc = [System35Display]::GetDC($window)
-if ($dc -eq [IntPtr]::Zero) { exit 1 }
-try { $bits = [System35Display]::GetDeviceCaps($dc, 12) } finally { [void][System35Display]::ReleaseDC($window, $dc) }
-[Console]::WriteLine(('{0} {1} {2}' -f $rect.right, $rect.bottom, $bits))
-"#;
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(0x08000000)
-        .output()?;
-    if !output.status.success() {
-        return Err("cannot query desktop metrics".into());
-    }
-    let values: Vec<u16> = std::str::from_utf8(&output.stdout)?
-        .split_whitespace()
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()?;
-    values
-        .try_into()
-        .map_err(|_| "invalid desktop metrics".into())
-}
-
-#[cfg(not(windows))]
-fn desktop_metrics() -> Result<[u16; 3]> {
-    Err("native desktop metrics require a platform host".into())
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
@@ -163,6 +113,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut trace = false;
     let mut seed = 1;
     let mut baseline = 0;
+    let mut display = [640, 480, 32];
     let mut choices = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
@@ -175,6 +126,19 @@ pub fn run(args: &[OsString]) -> Result<()> {
             .and_then(|value| value.to_str())
             .ok_or("run option requires a value")?;
         match option.to_str() {
+            Some("--desktop") => {
+                let values = value
+                    .split(',')
+                    .map(str::parse::<u16>)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|_| "--desktop requires positive W,H,BPP words")?;
+                display = values
+                    .try_into()
+                    .map_err(|_| "--desktop requires W,H,BPP")?;
+                if display.contains(&0) {
+                    return Err("--desktop requires positive W,H,BPP words".into());
+                }
+            }
             Some("--encoding") => {
                 encoding =
                     Encoding::for_label(value.as_bytes()).ok_or("unknown display code page")?
@@ -242,6 +206,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut archives = crate::input::open_set(&inputs)?;
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
+    host.display = display;
     let mut out = BufWriter::new(io::stdout().lock());
     let result = execute(
         &mut archives,

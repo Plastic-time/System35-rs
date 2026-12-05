@@ -159,6 +159,25 @@ fn offscreen_output_stays_in_trace_and_seed_and_clock_are_reported() {
 }
 
 #[test]
+fn desktop_answer_is_portable_and_can_reproduce_a_recorded_environment() {
+    let fixture = Fixture::new(&[b"ZZ\x03\x81\x7fH\0\x81\x7fRH\0\x82\x7fRH\0\x83\x7fZZ\0"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_system35"))
+        .arg("run")
+        .arg(&fixture.0)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "６４０\n４８０\n３２\n".as_bytes());
+    let output = run(&fixture.0, &["--desktop", "1920,1080,32"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "１９２０\n１０８０\n３２\n".as_bytes());
+    for value in ["0,480,32", "640,480", "640,480,32,1", "a,480,32"] {
+        assert!(!run(&fixture.0, &["--desktop", value]).status.success());
+    }
+}
+
+#[test]
 fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
     let Some(root) = std::env::var_os("SYSTEM35_SAMPLES") else {
         eprintln!("SKIP real VM regression: SYSTEM35_SAMPLES is not set");
