@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use super::{Cursor, Error, ErrorKind, MAX_EXPRESSION_DEPTH};
+use super::{Cursor, Error, ErrorKind, MAX_EXPRESSION_DEPTH, unencodable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegerEncoding {
@@ -94,13 +94,10 @@ impl Expression {
                     value,
                     encoding: IntegerEncoding::Byte,
                 } => {
-                    let byte =
-                        u8::try_from(value)
-                            .ok()
-                            .filter(|&v| v <= 0x33)
-                            .ok_or_else(|| {
-                                io::Error::new(io::ErrorKind::InvalidInput, "short CALI integer")
-                            })?;
+                    let byte = u8::try_from(value)
+                        .ok()
+                        .filter(|&v| v <= 0x33)
+                        .ok_or_else(|| unencodable("short CALI integer"))?;
                     out.write_all(&[byte + 0x40])?;
                 }
                 Token::Integer {
@@ -108,7 +105,7 @@ impl Expression {
                     encoding: IntegerEncoding::Word,
                 } => {
                     if value > 0x3fff {
-                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "CALI integer"));
+                        return Err(unencodable("CALI integer"));
                     }
                     out.write_all(&value.to_be_bytes())?;
                 }
@@ -116,13 +113,10 @@ impl Expression {
                     index,
                     encoding: VariableEncoding::Byte,
                 } => {
-                    let byte =
-                        u8::try_from(index)
-                            .ok()
-                            .filter(|&v| v <= 0x3f)
-                            .ok_or_else(|| {
-                                io::Error::new(io::ErrorKind::InvalidInput, "short CALI variable")
-                            })?;
+                    let byte = u8::try_from(index)
+                        .ok()
+                        .filter(|&v| v <= 0x3f)
+                        .ok_or_else(|| unencodable("short CALI variable"))?;
                     out.write_all(&[byte + 0x80])?;
                 }
                 Token::Variable {
@@ -130,7 +124,7 @@ impl Expression {
                     encoding: VariableEncoding::Word,
                 } => {
                     if index > 0x3fff {
-                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "CALI variable"));
+                        return Err(unencodable("CALI variable"));
                     }
                     out.write_all(&(index | 0xc000).to_be_bytes())?;
                 }

@@ -12,6 +12,22 @@ pub use opcodes::{OPCODE_SPECS, OpcodeSpec};
 use storage::{CHOICE, COMMAND, DATA, MESSAGE, TABLE};
 pub use storage::{Instruction, InstructionModel, Instructions};
 
+/// A decoded field whose value does not fit its retained encoding.
+#[derive(Debug)]
+struct Unencodable(&'static str);
+
+impl fmt::Display for Unencodable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} does not fit its encoding", self.0)
+    }
+}
+
+impl std::error::Error for Unencodable {}
+
+fn unencodable(field: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, Unencodable(field))
+}
+
 /// Maximum number of pending operands in a postfix CALI expression.
 pub const MAX_EXPRESSION_DEPTH: usize = 256;
 
@@ -157,10 +173,7 @@ impl Variable {
 
     fn write_to(self, out: &mut impl Write) -> io::Result<()> {
         if (self.wide && self.index > 0x3fff) || (!self.wide && self.index > 0x3f) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "variable encoding width",
-            ));
+            return Err(unencodable("variable encoding width"));
         }
         let high_bit = if self.high_bit { 0x80 } else { 0 };
         if self.wide {
@@ -311,11 +324,16 @@ impl<'a> Page<'a> {
     }
 
     fn write_fields(&self, out: &mut impl Write) -> Result<(), Error> {
-        let map_error = |error: io::Error| {
+        let map_error = |offset: usize, error: io::Error| {
             self.encoding_error(
-                0,
+                offset,
                 if error.kind() == io::ErrorKind::InvalidInput {
-                    ErrorKind::InvalidModel("operand encoding")
+                    ErrorKind::InvalidModel(
+                        error
+                            .get_ref()
+                            .and_then(|inner| inner.downcast_ref::<Unencodable>())
+                            .map_or("operand encoding", |field| field.0),
+                    )
                 } else {
                     ErrorKind::AllocationFailed("encoded page")
                 },
@@ -327,15 +345,16 @@ impl<'a> Page<'a> {
             out.write_all(&self.header.file_size.to_le_bytes())?;
             out.write_all(&self.header.page_id.to_le_bytes())?;
             let name_length = u16::try_from(self.header.name.len())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "SCO name is too long"))?;
+                .map_err(|_| unencodable("SCO name length"))?;
             out.write_all(&name_length.to_le_bytes())?;
             out.write_all(self.header.name)?;
             out.write_all(self.header.padding)?;
             Ok(())
         })()
-        .map_err(map_error)?;
+        .map_err(|error| map_error(0, error))?;
         for instruction in self.instructions.iter() {
             let instruction = instruction?;
+            let offset = instruction.offset as usize;
             (|| -> io::Result<()> {
                 match &instruction.kind {
                     InstructionKind::Command { opcode, operands } => {
@@ -366,7 +385,7 @@ impl<'a> Page<'a> {
                 out.write_all(instruction.unread)?;
                 Ok(())
             })()
-            .map_err(map_error)?;
+            .map_err(|error| map_error(offset, error))?;
         }
         Ok(())
     }

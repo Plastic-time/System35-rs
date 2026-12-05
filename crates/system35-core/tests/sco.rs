@@ -236,6 +236,28 @@ fn encoder_rejects_length_changes_and_models_that_decode_differently() {
 }
 
 #[test]
+fn encoder_errors_name_the_instruction_and_the_field_that_cannot_be_written() {
+    let bytes = fixture(b"RRRRX\x41\x7fA");
+    let mut page = Page::decode(&bytes).unwrap();
+    edit_command(&mut page, 4, |operands| {
+        let Operand::Expression(expr) = &mut operands[0] else {
+            panic!()
+        };
+        expr.tokens[0] = Token::Integer {
+            value: 0x40,
+            encoding: IntegerEncoding::Byte,
+        };
+    });
+    let error = page.encode().unwrap_err();
+    assert_eq!(error.offset, 0x24, "{error}");
+    assert_eq!(
+        error.kind,
+        ErrorKind::InvalidModel("short CALI integer"),
+        "{error}"
+    );
+}
+
+#[test]
 fn header_retains_observed_fields_name_and_padding() {
     let mut bytes = fixture(b"AR");
     bytes[31] = 0xa5;
@@ -722,23 +744,35 @@ fn jump_and_data_targets_must_be_in_bounds_and_on_record_boundaries() {
 #[test]
 fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
     let bytes = fixture(b"!\x80\x41\x7fDR\xc0\x40\x7f");
-    for token in [
-        Token::Integer {
-            value: 52,
-            encoding: IntegerEncoding::Byte,
-        },
-        Token::Integer {
-            value: 0x4000,
-            encoding: IntegerEncoding::Word,
-        },
-        Token::Variable {
-            index: 64,
-            encoding: system35_core::sco::VariableEncoding::Byte,
-        },
-        Token::Variable {
-            index: 0x4000,
-            encoding: system35_core::sco::VariableEncoding::Word,
-        },
+    for (token, field) in [
+        (
+            Token::Integer {
+                value: 52,
+                encoding: IntegerEncoding::Byte,
+            },
+            "short CALI integer",
+        ),
+        (
+            Token::Integer {
+                value: 0x4000,
+                encoding: IntegerEncoding::Word,
+            },
+            "CALI integer",
+        ),
+        (
+            Token::Variable {
+                index: 64,
+                encoding: system35_core::sco::VariableEncoding::Byte,
+            },
+            "short CALI variable",
+        ),
+        (
+            Token::Variable {
+                index: 0x4000,
+                encoding: system35_core::sco::VariableEncoding::Word,
+            },
+            "CALI variable",
+        ),
     ] {
         let mut page = Page::decode(&bytes).unwrap();
         edit_command(&mut page, 0, |operands| {
@@ -747,10 +781,9 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
             };
             expr.tokens[0] = token;
         });
-        assert_eq!(
-            page.encode().unwrap_err().kind,
-            ErrorKind::InvalidModel("operand encoding")
-        );
+        let error = page.encode().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidModel(field));
+        assert_eq!(error.offset, 32);
     }
     for (wide, index) in [(false, 64), (true, 0x4000)] {
         let mut page = Page::decode(&bytes).unwrap();
@@ -761,10 +794,12 @@ fn edited_operands_that_no_longer_fit_their_encoding_return_an_error() {
             var.wide = wide;
             var.index = index;
         });
+        let error = page.encode().unwrap_err();
         assert_eq!(
-            page.encode().unwrap_err().kind,
-            ErrorKind::InvalidModel("operand encoding")
+            error.kind,
+            ErrorKind::InvalidModel("variable encoding width")
         );
+        assert_eq!(error.offset, 36);
     }
 }
 
