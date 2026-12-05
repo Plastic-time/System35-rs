@@ -166,7 +166,10 @@ flag `0x4383AC` starts at one. `0x422C41` calls SetCursorPos at each of
 the interpolation steps in `0x4383CC`, advancing once per GetTickCount
 change, then sets the exact target. The step count starts at 8 in the
 executable's data; the application menu (`0x411392`, `0x4113A8`,
-`0x4113BE`) offers 16, 8 and 2, and `0x41137C` turns the move off. Signed division truncates each coordinate delta.
+`0x4113BE`) offers 16, 8 and 2, and `0x41137C` turns the move off.
+Signed division truncates each coordinate delta. No focus test precedes
+the move (`0x422472..0x4224AD`), so a menu opened while the window is
+inactive still moves the user's system cursor; `play` keeps this.
 Hidden desktops can reject SetCursorPos; that remains a no-op rather
 than a synthetic successful pointer movement. They can also reject
 GetCursorPos. `0x422C51` ignores that failure and interpolates from an
