@@ -123,6 +123,15 @@ executes copies and waits but `0x418E87` suppresses their presentation.
 `StretchBlt`. Presenting the entire DIB after each scanline would expose
 other DIB changes before the corresponding native presentation.
 
+It projects destination origin and extent independently with integer
+division. The source stays in DIB coordinates; the client DC clips output.
+The host converts the source DIB once per batch, then submits each region.
+At non-integer scale, a full-frame resample can differ at the region edge.
+
+**Observed:** effects outside 1..4 reach the notice branch in `0x418B34`
+and return zero without copying. The scenario continues. The host reports
+that notice on stderr instead of opening a dialog, in both render and play.
+
 ## Y3 waits and text pacing
 
 **Observed:** the Y handler at `0x41E0CC` treats `Y3 10000` and
@@ -203,6 +212,11 @@ by converting the RVA through the PE section table. It must check that
 the complete range is file-backed before reading it. A zero bitmap,
 another executable layout or a missing file is not an equivalent
 substitute for this resource.
+
+The CLI validates this resource before creating its window. It searches
+beside the data and in the parent directory, ignoring auto-discovered files
+of other builds. If neither matches, it fails with `--runtime` guidance.
+An explicitly selected mismatching file names the expected build in its error.
 
 ## Image counters
 

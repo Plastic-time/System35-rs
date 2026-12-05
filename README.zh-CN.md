@@ -81,7 +81,7 @@ cargo run -p system35-cli -- play <game-data-dir>
 
 传入完整的 G、S 分卷。字体默认 MS PGothic，`--font` 可选择其他已安装字体。
 在地图上右击打开菜单，左击选择。A 的等待标记从匹配的原版 `SYSTEM35.EXE` 读取。
-程序会在数据目录及其上一级查找，也可用 `--runtime` 指定。
+程序在开窗前检查，自动查找数据目录及其上一级。找不到匹配版本时，用 `--runtime` 指定。
 窗口和时间参数见 [CLI 用法](docs/cli.md#play-in-a-window)。
 
 在终端输出剧本文字：

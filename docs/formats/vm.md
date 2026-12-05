@@ -204,6 +204,9 @@ fixed bank and offset, without adding its dynamic index. A missing array
 falls back to the scalar bank. Successful loads increment a u16 counter
 with wrapping; missing links and image zero do not increment it. The host
 reports allocation bounds instead of reproducing unchecked native writes.
+The stored reference is zero-extended (`0x4233B0`), so no word value,
+including 65535, disables an established binding. An out-of-bank binding
+remains stored and reports bounds when a later successful load uses it.
 
 The desktop host uses real ticks and implements Y3 through `Host::wait`.
 The default wait still advances the virtual clock immediately. Special

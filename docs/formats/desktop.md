@@ -35,6 +35,12 @@ size change requests a client resize; presenting another frame of the
 same size retains a user resize. Windows' normal minimum window size
 still applies.
 
+**Observed:** when frozen (`0x4311CC`), repaint at `0x418FB7` fills the
+client with BLACK_BRUSH. This also applies after a WV resize. A completed
+white fade stays visible until a repaint is requested; freezing alone
+does not submit a black frame. The host retains the frozen flag separately
+from the last submitted DIB.
+
 `set_title_bytes` passes the scenario's raw title bytes and the ASCII
 suffix to `SetWindowTextA`. The active Windows ANSI code page therefore
 affects the caption, as it does in the original. `set_title` is a separate
@@ -164,6 +170,14 @@ than a synthetic successful pointer movement. The computed path has
 synthetic-clock coverage. Registry and application-menu changes to the
 enabled flag and step count remain incomplete.
 
+The entry path retains the target's converted screen y as its initial
+previous-y value (`0x422578..0x422582`). This permits a horizontal cursor
+motion to refresh inside on the first client-coordinate poll. At exit,
+the row can be a raw signed mouse quotient. Only the upper bound is
+clamped on reopening; a negative remembered row can target above option
+one. Enter snapshots the input signature before its release loop, and
+that signature survives into the next menu.
+
 ## Platform boundaries
 
 **Derived:** test builds (`cfg(test)` or the `testing` feature) use
@@ -183,7 +197,6 @@ on the GUI thread and detached from the game window.
 **Incomplete:** fullscreen and alternate window modes; the native menu
 bar and settings dialogs; the original icon and custom cursors; palette
 devices; the application-menu skip flag at `0x438324` (affecting A and
-IK0, toggled at `0x411252`);
-devices; other runtime builds; and physical-device input on a visible
+IK0, toggled at `0x411252`); other runtime builds; and physical-device input on a visible
 desktop or at a DPI other than 96. Matching synthetic window messages
 does not establish those paths.

@@ -99,6 +99,8 @@ Supply the complete G and S ALD sets. The font defaults to MS PGothic;
 `--font` selects another installed face. Right-click the strategy map to
 open its menu, then left-click an option. A's wait marker uses the matching
 original `SYSTEM35.EXE`, found beside the data or selected with `--runtime`.
+Play validates the runtime before opening its window. Use `--runtime` if
+no matching build is found automatically.
 See [window and timing options](docs/cli.md#play-in-a-window).
 
 To print scenario text in the terminal:
