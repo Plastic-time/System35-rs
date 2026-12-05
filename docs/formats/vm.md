@@ -177,7 +177,7 @@ implemented scenario control flow.
 | `LP` | `0x422ECF` and `0x41A65B`. | A missing slot writes v0=255 without changing the destination. An existing slot restores the requested bank range and then writes v0=0. |
 | `QP` | `0x4231C3` and `0x41A6DD`. | A missing slot writes v0=255. An existing slot copies the requested live range into that slot, updates its virtual modification time, then writes v0=1. |
 | `LT`, `QT` | `0x422F6D`. | A missing slot zeros six contiguous words and writes v0=255. An existing slot writes year/month/day/hour/minute/second and v0=0. Virtual local time starts at 2000-01-01 plus the host's u32 millisecond clock. |
-| `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer, including 1920×1080×32 for the recorded environment. No platform query or subprocess is needed. |
+| `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer. No platform query or subprocess is needed. |
 | `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
 | `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Caller-provided input files supply values. Unmatched pointer locations fail. |
 
@@ -228,7 +228,11 @@ fixture supplies 1 at link 6 `0xA5` and `0x149`, matching the native
 graphics and CPU measurements on the recorded modern hardware. These
 values become v671/v672 independently of the virtual instruction cost.
 The loops, drawing calls and RNG calls still execute. These are environment
-answers, not claims about emulated device speed.
+answers, not claims about emulated device speed. The engine cannot tell a
+benchmark read from any other ZT read, and the CLI carries no game
+addresses, so the answers belong to the input file. A run without them keeps
+the virtual clock, and link 34 `0x70C`, `0x809` and `0x826` may take a
+different animation branch than the original.
 
 The values feed link 11 `0x1010` (depth warning), link 34 `0x70C`
 (`v672 < 200 && v671 < 200`), `0x809` (`v672 < 230 && v671 < 200`),

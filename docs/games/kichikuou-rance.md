@@ -138,6 +138,10 @@ terminated by LF. Its SHA-256 is identical across the two sets:
 | First menu | 226 | `1e58c1ab9658535e1616db642cad212f1f64bd1698da6db9b90b295ccc710f45` |
 | `--choices 5` | 245 | `2ef02ebb282778cd2eaa13c71edc8b3a5d82d33056f66b53ae8fbc98f954c39c` |
 
+Both paths trace the same 63 off-screen draw records, including the
+benchmark labels. Their `draw` trace lines, each ending in LF, hash to
+`9e54c349b27f824f38704730cf2d97a40e080523b761767ed847746402efd6b8`.
+
 **pass:** the original runtime was run from fresh copies of the original
 files on an isolated Windows desktop. In each set, the default path matches
 221/221 visible raw message buffers and 5/5 option buffers. The fixed path

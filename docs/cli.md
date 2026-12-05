@@ -49,20 +49,26 @@ own entries. Save slots persist in memory for one run; queries are empty
 until QD creates a slot. The CLI does not write game files.
 
 Desktop answers default to 640×480×32 on every platform. Use
-`--desktop 1920,1080,32` to reproduce the recorded comparison environment.
+`--desktop W,H,BPP` to reproduce a recorded comparison environment.
 
 See [VM semantics and substitutions](formats/vm.md) and the
 [tested game paths](games/kichikuou-rance.md). Rendering, audio, complete
 menus, persistent saves and a full playthrough are incomplete.
+
 ## Pointer and desktop input
 
 `run --desktop W,H,BPP` overrides the portable 640×480×32 desktop answer.
 `run --input <file>` reads a UTF-8 pointer map. Each line is
-`page:0xoffset x,y,buttons`, with a zero-based page and hexadecimal offset.
-Empty lines and `#` comments are ignored. Entries are reused on each visit;
-duplicate addresses are rejected. Buttons use 16 for left and 32 for right.
-An IM without a matching entry reports a missing host capability.
+`page:0xoffset x,y,buttons`, with a zero-based page and a hexadecimal
+offset that must start with `0x`. A leading UTF-8 byte order mark, CRLF
+line ends, empty lines and `#` comments are accepted. Entries are reused on
+each visit; duplicate addresses and repeated `--input` or `--desktop` options
+are rejected. Buttons use 16 for left and 32 for right.
+An IM without a matching entry reports a missing host capability and names
+the line to add.
 A line `page:0xoffset timer=N` supplies a measured timer result at that
 ZT instruction. Other timer reads use the virtual clock. The supplied
 game fixture uses 1/1, as measured by the original on modern hardware.
-
+These answers live in the input file because they belong to one game's
+scenario addresses. Without them, those reads use the virtual clock, and
+branches that depend on the benchmark result can differ from the original.
