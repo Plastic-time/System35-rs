@@ -8,7 +8,8 @@ const {spawnSync} = require('node:child_process');
 
 const script = path.join(__dirname, 'verify-ald.cjs');
 const executable = process.env.SYSTEM35_TEST_EXE ||
-    path.resolve(__dirname, '..', 'target', 'debug', process.platform === 'win32' ? 'system35.exe' : 'system35');
+    path.resolve(process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', 'target'),
+        'debug', process.platform === 'win32' ? 'system35.exe' : 'system35');
 
 function fixture(rejectFirst) {
     const temporaryRoot = fs.realpathSync(os.tmpdir());
