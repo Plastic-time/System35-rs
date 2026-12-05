@@ -1,14 +1,24 @@
 use system35_core::sco::{
-    ErrorKind, Expression, Instruction, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH,
-    Operand, Page, Token, expand_message,
+    ErrorKind, Expression, InstructionKind, IntegerEncoding, MAX_EXPRESSION_DEPTH, Operand, Page,
+    Token, expand_message,
 };
 
 #[test]
-fn decoded_instruction_records_fit_in_sixteen_bytes() {
-    assert!(
-        std::mem::size_of::<Instruction>() <= 16,
-        "each retained record must be compact, without per-record Vecs or slices"
-    );
+fn a_cloned_page_keeps_its_edits_independently_of_the_original() {
+    let bytes = fixture(b"X\x41\x7fA");
+    let page = Page::decode(&bytes).unwrap();
+    let mut copy = page.clone();
+    edit_command(&mut copy, 0, |operands| {
+        let Operand::Expression(expr) = &mut operands[0] else {
+            panic!()
+        };
+        expr.tokens[0] = Token::Integer {
+            value: 2,
+            encoding: IntegerEncoding::Byte,
+        };
+    });
+    assert_eq!(page.encode().unwrap(), bytes);
+    assert_eq!(&copy.encode().unwrap()[32..], b"X\x42\x7fA");
 }
 
 fn fixture(body: &[u8]) -> Vec<u8> {

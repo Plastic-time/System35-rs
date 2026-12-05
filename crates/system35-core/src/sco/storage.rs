@@ -8,7 +8,7 @@ pub(super) const CHOICE: u32 = 4;
 
 /// A retained record is a span and parser-state flags, without owned operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Instruction {
+pub(crate) struct Instruction {
     pub(super) offset: u32,
     pub(super) flags: u32,
 }
@@ -16,6 +16,17 @@ pub struct Instruction {
 impl Instruction {
     pub(super) fn class(self) -> u32 {
         self.flags & 3
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn retained_records_fit_in_sixteen_bytes() {
+        assert!(
+            std::mem::size_of::<super::Instruction>() <= 16,
+            "each retained record must be compact, without per-record Vecs or slices"
+        );
     }
 }
 
@@ -30,7 +41,7 @@ pub struct InstructionModel<'a> {
 }
 
 /// Compact records borrow the source. Only explicitly edited models persist.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instructions<'a> {
     pub(super) source: &'a [u8],
     pub(super) page: Option<u32>,

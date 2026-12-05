@@ -9,8 +9,9 @@ use std::io::{self, Write};
 
 pub use expression::{BinaryOp, Expression, IntegerEncoding, Token, VariableEncoding};
 pub use opcodes::{OPCODE_SPECS, OpcodeSpec};
+use storage::Instruction;
 use storage::{CHOICE, COMMAND, DATA, MESSAGE, TABLE};
-pub use storage::{Instruction, InstructionModel, Instructions};
+pub use storage::{InstructionModel, Instructions};
 
 /// A decoded field whose value does not fit its retained encoding.
 #[derive(Debug)]
@@ -206,7 +207,7 @@ pub enum InstructionKind<'a> {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page<'a> {
     pub header: Header<'a>,
     pub instructions: Instructions<'a>,
