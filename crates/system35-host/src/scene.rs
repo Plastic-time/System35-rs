@@ -153,7 +153,8 @@ impl Scene {
                 if w == 0
                     || h == 0
                     || u32::from(x) + u32::from(w) > self.surface.width()
-                    || u32::from(y) + u32::from(h) > self.surface.height()
+                    // 0x4194FF compares against the DIB height, scratch rows included.
+                    || u32::from(y) + u32::from(h) > self.surface.allocated_height()
                 {
                     return Err(Error::Bounds("viewport"));
                 }

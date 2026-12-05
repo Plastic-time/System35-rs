@@ -62,29 +62,41 @@ impl Surface {
         &self.pixels[..self.width as usize * self.height as usize]
     }
 
-    fn at(&self, x: i64, y: i64) -> Option<usize> {
-        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
-            None
-        } else {
-            Some(y as usize * self.width as usize + x as usize)
-        }
+    /// Rows in the native DIB, including the sixteen scratch rows.
+    pub fn allocated_height(&self) -> u32 {
+        (self.pixels.len() / self.width as usize) as u32
     }
 
+    /// GDI clips to the whole DIB, so fills can reach the scratch rows.
     pub fn fill(&mut self, rect: Rect, color: u8) {
+        let rows = i64::from(self.allocated_height());
         let left = i64::from(rect.x).max(0).min(i64::from(self.width));
-        let top = i64::from(rect.y).max(0).min(i64::from(self.height));
+        let top = i64::from(rect.y).max(0).min(rows);
         let right = (i64::from(rect.x) + i64::from(rect.width))
             .max(0)
             .min(i64::from(self.width));
         let bottom = (i64::from(rect.y) + i64::from(rect.height))
             .max(0)
-            .min(i64::from(self.height));
+            .min(rows);
         for y in top..bottom {
             let start = y as usize * self.width as usize;
             if right > left {
                 self.pixels[start + left as usize..start + right as usize].fill(color);
             }
         }
+    }
+
+    /// First linear index of a rectangle walked with the surface stride.
+    /// Native loops do not clip, so a row past the right edge continues on
+    /// the next row; anything outside the allocation is an error here.
+    fn span(&self, x: i32, y: i32, width: u32, height: u32) -> Result<usize, Error> {
+        let stride = i64::from(self.width);
+        let first = i64::from(y) * stride + i64::from(x);
+        let last = first + (i64::from(height) - 1) * stride + i64::from(width) - 1;
+        if first < 0 || last >= self.pixels.len() as i64 {
+            return Err(Error::Bounds("write outside the surface allocation"));
+        }
+        Ok(first as usize)
     }
 
     pub fn border(&mut self, rect: Rect, color: u8) {
@@ -115,13 +127,16 @@ impl Surface {
         if w.checked_mul(h) != Some(image.pixels.len()) {
             return Err(Error::Bounds("image storage"));
         }
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let base = self.span(x, y, w as u32, h as u32)?;
+        let stride = self.width as usize;
         for row in 0..h {
             for col in 0..w {
-                if let Some(at) = self.at(i64::from(x) + col as i64, i64::from(y) + row as i64) {
-                    let color = image.pixels[row * w + col];
-                    if key != Some(color) {
-                        self.pixels[at] = color;
-                    }
+                let color = image.pixels[row * w + col];
+                if key != Some(color) {
+                    self.pixels[base + row * stride + col] = color;
                 }
             }
         }
@@ -133,45 +148,47 @@ impl Surface {
         if source.width == 0 || source.height == 0 {
             return Ok(());
         }
+        if let Some(key) = key {
+            // CS (0x418A22) walks both rectangles linearly and compares source bytes.
+            let from = self.span(source.x, source.y, source.width, source.height)?;
+            let to = self.span(x, y, source.width, source.height)?;
+            let stride = self.width as usize;
+            for row in 0..source.height as usize {
+                for col in 0..source.width as usize {
+                    let color = self.pixels[from + row * stride + col];
+                    if color != key {
+                        self.pixels[to + row * stride + col] = color;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let rows = i64::from(self.allocated_height());
         let first_x = 0i64.max(-i64::from(source.x)).max(-i64::from(x));
         let first_y = 0i64.max(-i64::from(source.y)).max(-i64::from(y));
         let last_x = i64::from(source.width)
             .min(i64::from(self.width) - i64::from(source.x))
             .min(i64::from(self.width) - i64::from(x));
         let last_y = i64::from(source.height)
-            .min(i64::from(self.height) - i64::from(source.y))
-            .min(i64::from(self.height) - i64::from(y));
+            .min(rows - i64::from(source.y))
+            .min(rows - i64::from(y));
         if first_x >= last_x || first_y >= last_y {
             return Ok(());
         }
-        if let Some(key) = key {
-            for row in first_y..last_y {
-                for col in first_x..last_x {
-                    let src = (i64::from(source.y) + row) as usize * self.width as usize
-                        + (i64::from(source.x) + col) as usize;
-                    let dst = (i64::from(y) + row) as usize * self.width as usize
-                        + (i64::from(x) + col) as usize;
-                    if self.pixels[src] != key {
-                        self.pixels[dst] = self.pixels[src];
-                    }
-                }
-            }
-        } else {
-            let count = ((last_x - first_x) * (last_y - first_y)) as usize;
-            let mut saved = Vec::new();
-            saved
-                .try_reserve_exact(count)
-                .map_err(|_| Error::Allocation)?;
-            for row in first_y..last_y {
-                let start = (i64::from(source.y) + row) as usize * self.width as usize
-                    + (i64::from(source.x) + first_x) as usize;
-                saved.extend_from_slice(&self.pixels[start..start + (last_x - first_x) as usize]);
-            }
-            for (row, bytes) in saved.chunks_exact((last_x - first_x) as usize).enumerate() {
-                let start = (i64::from(y) + first_y + row as i64) as usize * self.width as usize
-                    + (i64::from(x) + first_x) as usize;
-                self.pixels[start..start + bytes.len()].copy_from_slice(bytes);
-            }
+        let count = ((last_x - first_x) * (last_y - first_y)) as usize;
+        let mut saved = Vec::new();
+        saved
+            .try_reserve_exact(count)
+            .map_err(|_| Error::Allocation)?;
+        for row in first_y..last_y {
+            let start = (i64::from(source.y) + row) as usize * self.width as usize
+                + (i64::from(source.x) + first_x) as usize;
+            saved.extend_from_slice(&self.pixels[start..start + (last_x - first_x) as usize]);
+        }
+        for (row, bytes) in saved.chunks_exact((last_x - first_x) as usize).enumerate() {
+            let start = (i64::from(y) + first_y + row as i64) as usize * self.width as usize
+                + (i64::from(x) + first_x) as usize;
+            self.pixels[start..start + bytes.len()].copy_from_slice(bytes);
         }
         Ok(())
     }
@@ -180,7 +197,7 @@ impl Surface {
         if rect.x < 0
             || rect.y < 0
             || i64::from(rect.x) + i64::from(rect.width) > i64::from(self.width)
-            || i64::from(rect.y) + i64::from(rect.height) > i64::from(self.height)
+            || i64::from(rect.y) + i64::from(rect.height) > i64::from(self.allocated_height())
         {
             return Err(Error::Bounds("region"));
         }

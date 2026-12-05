@@ -123,17 +123,50 @@ fn fills_clip_negative_and_oversized_rectangles_without_wrapping() {
 }
 
 #[test]
-fn image_blits_clip_both_axes_and_retain_transparent_destination_indices() {
+fn gdi_primitives_and_viewports_reach_the_sixteen_scratch_rows() {
+    let mut surface = Surface::new(8, 2).unwrap();
+    assert_eq!(surface.allocated_height(), 18);
+    surface.fill(Rect::new(0, 1, 8, 20), 7);
+    assert_eq!(surface.region(Rect::new(0, 17, 8, 1)).unwrap(), vec![7; 8]);
+    assert!(surface.region(Rect::new(0, 17, 8, 2)).is_err());
+    surface.fill(Rect::new(0, 0, 8, 1), 1);
+    surface.copy(Rect::new(0, 17, 8, 1), 0, 0, None).unwrap();
+    assert_eq!(&surface.pixels()[..8], &[7; 8]);
+    let mut scene = Scene::with_palette(palette()).unwrap();
+    command(&mut scene, b"WV", &[0, 400, 640, 16]);
+    assert!(
+        scene
+            .command(op(b"WV"), &[0, 401, 640, 16], |_| Ok(None))
+            .is_err()
+    );
+}
+
+#[test]
+fn image_blits_wrap_rows_like_the_native_decoder_and_retain_transparent_indices() {
     let mut surface = Surface::new(8, 2).unwrap();
     surface.fill(Rect::new(0, 0, 8, 2), 9);
-    surface.image(&image(), -1, -1, Some(18)).unwrap();
+    assert!(surface.image(&image(), -1, -1, Some(18)).is_err());
+    assert!(surface.image(&image(), 0, 17, Some(18)).is_err());
     assert!(surface.pixels().iter().all(|&n| n == 9));
     surface.image(&image(), 7, 0, Some(18)).unwrap();
     assert_eq!(surface.pixels()[7], 9);
+    assert_eq!(surface.pixels()[8], 35);
     assert_eq!(surface.pixels()[15], 35);
     let mut malformed = image();
     malformed.pixels.pop();
     assert!(surface.image(&malformed, 0, 0, None).is_err());
+}
+
+#[test]
+fn masked_copies_wrap_rows_in_forward_order_inside_the_allocation() {
+    let mut surface = Surface::new(8, 2).unwrap();
+    for x in 0..8 {
+        surface.fill(Rect::new(x, 0, 1, 1), x as u8 + 1);
+    }
+    surface.fill(Rect::new(0, 1, 8, 1), 9);
+    surface.copy(Rect::new(6, 0, 4, 1), 0, 1, Some(0)).unwrap();
+    assert_eq!(&surface.pixels()[8..], &[7, 8, 7, 8, 9, 9, 9, 9]);
+    assert!(surface.copy(Rect::new(0, 17, 8, 2), 0, 0, Some(0)).is_err());
 }
 
 #[test]

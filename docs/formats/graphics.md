@@ -32,9 +32,16 @@ one-shot position. The opening requests absent ID 340 with PC=6. The host
 preserves this no-op and reports missing IDs. Malformed images and missing
 archive volumes are separate errors.
 
-**Derived host boundaries:** image and masked-copy writes are clipped to
-the allocated surface. Opaque copies clip source and destination together.
-Native unchecked memory accesses are not reproduced. Surface dimensions
+**Observed bounds:** PMS decoding (`0x412EE1`) and CS (`0x418A22`) walk
+the DIB linearly with its stride and do not clip, so a row that passes the
+right edge continues on the next row. GDI FillRect and BitBlt clip to the
+whole DIB, scratch rows included, and `WV` (`0x4194FF`) checks the same
+height.
+
+**Derived host boundaries:** image and masked-copy writes keep the native
+row wrap. A write that would leave the DIB allocation returns an error
+instead of touching other memory. Fills, outlines and opaque copies clip
+source and destination together to the DIB. Surface dimensions
 are limited to 8192 per side and 16 MiB of indexed storage, including
 scratch rows, before allocation. Font surfaces have the narrower documented
 3200x800 limit. Unsupported depths, overlapping animated copies and
@@ -124,8 +131,8 @@ hashes and the caller's environment answers.
 
 **Incomplete:** other paths; CL/CM/CP/CD and nonzero EC/ES/EE/EG; custom
 bitmap glyph banks; A's wait cursor; timer-based animation and input-break
-effects; other depths; non-exact GDI colour translation; native
-out-of-bounds writes; and other runtime builds.
+effects; other depths; non-exact GDI colour translation; writes outside
+the DIB allocation; and other runtime builds.
 A keeps a stub count even though its final message clear is applied.
 Diagnostic, audio, input and virtual-clock substitutions retain their VM
 stub counts. A matching checkpoint does not establish intermediate-frame
