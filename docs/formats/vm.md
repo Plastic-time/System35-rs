@@ -248,6 +248,39 @@ clock is not frozen in the runtime comparison; its initial random seed and
 timer baseline are recorded and supplied to the terminal. Its virtual
 elapsed time is a substitution, not a native scheduling model.
 
+## Font selection
+
+**Observed:** `0x418074` creates the font at the CreateFontA call site
+`0x418167`. Its LOGFONT parameters are negative message height, half that
+height as width, zero escapement/orientation, weight 600, zero italic,
+underline and strikeout, SHIFTJIS_CHARSET (128), default output/clipping
+precision, DEFAULT_QUALITY (0), and pitch/family 0.
+Quality zero does not explicitly disable antialiasing.
+
+The requested face points at `0x482E84`, which contains a stale file-search
+buffer. Recorded requests include `*.ALD` and suffixes ending in that
+pattern. Copying the CreateFontA argument bytes, inspecting the same global
+at each image checkpoint, and GetObjectW on the selected HFONT establish
+that these are actual requested names. GetTextFaceW reports **MS PGothic**
+after the Windows font mapper resolves those LOGFONT fields. The recorded
+TEXTMETRIC weight is 700 despite the request for 600.
+
+**Derived host choice:** the pixel host defaults to MS PGothic and accepts
+`--font` as an explicit caller choice. It enumerates installed Japanese
+faces, selects the requested face with the native LOGFONT fields, and checks
+the selected face. A missing face or substitution is an error naming the
+face. No lookup is made using the stale search pattern. No font file is
+shipped. Windows GDI draws into an 8-bit memory DIB with its palette; the
+font path retains the platform rasterizer and colour translation.
+Non-Windows font rasterization is incomplete and returns an explicit error.
+
+**Observed:** the fast path maps ASCII and compact kana through `0x42482B`.
+ASCII maps to the first table entry, a fullwidth space. The terminal keeps
+ASCII bytes in its textual output; the pixel host applies the native mapping.
+Custom bitmap glyphs in the EB9F..EC9D ranges are incomplete.
+
+See [indexed graphics](graphics.md) for drawing commands and palette state.
+
 ## Current limits
 
 `run` accepts `--trace`, `--max-lines`, `--step-limit`, `--encoding`,
@@ -273,7 +306,8 @@ rendered pixels, glyph clipping or native scheduling on other paths.
 **Incomplete:** other scenario branches and pointer screens; execution of
 the changed JP-update page 50; configurable string dimensions; native
 diagnostic dialogs and unchecked-memory behavior; unimplemented commands;
-cross-page data reads; delayed glyph layout; pixels and audio; persistent
+cross-page data reads; delayed glyph timing; graphics outside the documented
+[headless subset](graphics.md) and audio; persistent
 saves/settings; and a full playthrough. Static M1 decoding still requires
 constant-dependent layouts. Runtime decoding handles the reached dynamic
 forms. Desktop values are portable host answers, not native measurements.

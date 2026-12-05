@@ -15,3 +15,5 @@ header separately; the current Japanese disc and update use `S350`.
   messages, targets, data boundaries and byte-identical re-encoding.
 - [S350 execution](vm.md): VM design, startup control flow, host effects and
   the current execution subset.
+- [PMS images](images.md): headers, indexed decompression, palettes and inventory.
+- [Indexed graphics](graphics.md): surfaces, drawing, fades, windows and text.

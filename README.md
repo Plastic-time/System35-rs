@@ -5,12 +5,14 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M2 done; M3 next. The CLI lists and extracts ALD archive sets,
+**Status:** M2 done; headless M3 graphics available. The CLI lists and extracts ALD archive sets,
 disassembles SCO pages and prints static text. The VM runs the opening
 scenario in story order, combines dynamic text and accepts numbered choices.
 Bitmap menus take pointer input from a caller-supplied file. Both Japanese
-sets reach the first menu and one subsequent turn. Graphics,
-audio, persistent saves and a complete playthrough remain incomplete.
+sets reach the first menu and one subsequent turn. `render` writes indexed
+PNG frames with native GDI text on Windows. Twelve opening/menu/map frames
+match the original pixel for pixel. Interactive graphics, audio, persistent
+saves and a complete playthrough remain incomplete.
 See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
@@ -20,17 +22,18 @@ at a copy of the game you own.
 
 | Crate | Role |
 |---|---|
-| `system35-core` | ALD archives, SCO scenarios and VM. Standard library only. |
-| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace. |
+| `system35-core` | ALD archives, SCO scenarios, PMS decoding and VM. Standard library only. |
+| `system35-host` | Indexed surfaces, palettes, software drawing, GDI text and PNG. |
+| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render. |
 
-Host crates for windows, rendering and audio arrive with milestone M3.
+Desktop presentation and input follow the headless renderer.
 
 ## Milestones
 
 1. **M0 archives (done)**: ALD link tables, volumes and extraction.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
-4. **M3 graphics**: PMS/QNT/VSP images, sprites, text window, fonts.
+4. **M3 graphics (in progress)**: indexed PMS rendering and fonts; desktop input and animation remain.
 5. **M4 audio**: WAV effects, music tracks, MIDI.
 6. **M5 saves, menus, settings.**
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
@@ -104,6 +107,19 @@ portable defaults or caller-supplied values. Saves stay in memory for the
 current run. See [CLI usage](docs/cli.md) for the game input fixture.
 See [the VM subset and host substitutions](docs/formats/vm.md) for current
 limits, error reporting and `--step-limit`.
+
+## Render a frame
+
+```text
+cargo run -p system35-cli -- render <game-data-dir> --at title --out title.png
+cargo run -p system35-cli -- render <game-data-dir> --input <input-file> --at message:1 --out message.png
+```
+
+Supply the complete graphics and scenario ALD sets. `--font` overrides
+MS PGothic; a missing Japanese font is reported explicitly. The renderer
+keeps palette indices and performs no real-time playback. See
+[CLI usage](docs/cli.md#render-indexed-frames) and
+[graphics semantics](docs/formats/graphics.md).
 
 ## Contributing
 

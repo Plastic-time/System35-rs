@@ -52,8 +52,46 @@ Desktop answers default to 640×480×32 on every platform. Use
 `--desktop W,H,BPP` to reproduce a recorded comparison environment.
 
 See [VM semantics and substitutions](formats/vm.md) and the
-[tested game paths](games/kichikuou-rance.md). Rendering, audio, complete
+[tested game paths](games/kichikuou-rance.md). Interactive graphics, audio, complete
 menus, persistent saves and a full playthrough are incomplete.
+
+## Render indexed frames
+
+```text
+system35 render <game-data-dir> --at title --out title.png
+system35 render <game-data-dir> --input <input-file> --at message:1 --out message.png
+system35 render <game-data-dir> --input <input-file> --at choice:1 --highlight 5 --out menu.png
+system35 render <game-data-dir> --input <input-file> --choices 5 --at pc:13:0x145:2 --out map.png
+```
+
+The data directory must contain the complete G and S ALD sets. The renderer
+executes the same VM as `run` and writes an indexed PNG with 256 palette
+entries. It creates no window, writes no game files and refuses an existing
+output. PNG generation requires a `.png` output filename.
+
+`title` stops at the first pointer query after the scenario has drawn its
+input screen. `message:N` stops after the Nth visible message buffer is
+drawn. `choice:N` stops after the Nth menu is drawn. Counts are positive;
+offscreen text does not count as a visible message. `--highlight N` draws
+the two native outlines around a one-based menu option.
+
+`pc:P:0xOFFSET[:VISIT]` stops before an instruction at a zero-based page and
+hexadecimal offset. VISIT defaults to one. The extra event used to flush a
+message does not count as another PC visit. Pending menu restoration is
+completed before the checkpoint. The map example above stops before the
+second menu opens, after choosing the end-turn option at the first menu.
+
+`--input`, `--choices`, `--seed`, `--clock-baseline` and `--step-limit` have
+the same meaning as in `run`. A render that needs another menu answer,
+halts, reaches an unsupported effect or exceeds its limit before the
+checkpoint fails. It does not write a partial frame for those errors.
+
+Text uses Windows GDI and defaults to **MS PGothic**. `--font <face>`
+selects another installed Japanese face with the native LOGFONT fields.
+A missing face or unexpected substitution fails clearly. No font is
+bundled. Non-Windows rasterization is incomplete. Native font parameters,
+the observed default-font mapping and remaining graphics limits are in
+[the format notes](formats/graphics.md).
 
 ## Pointer and desktop input
 

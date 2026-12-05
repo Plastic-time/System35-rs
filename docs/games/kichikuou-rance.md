@@ -170,13 +170,55 @@ also match the native RNG's result and state for all 42 calls, including
 zero, signed high-bit seeds and a 65535 upper bound. See
 [VM semantics and substitutions](../formats/vm.md).
 
+## Headless graphics
+
+**pass:** GA contains 1048 and GB contains 174 eight-bit PMS images.
+All 1222 decode; failures are zero. The direct native decoder comparison
+covers 120,835,296 pixels. See [the inventory](../formats/images.md).
+
+The renderer preserves a 3200x800 indexed canvas and produces the 640x400
+viewport. Windows GDI uses the MS PGothic face selected by the original's
+font mapper. The twelve checkpoints below have zero differing RGB pixels
+and zero differing palette indices against the original's captured window
+and indexed surface. No images or font files are stored here.
+
+| Set | Seed | Clock baseline | Graphics/CPU answers |
+|---|---:|---:|---:|
+| JP-CD | 42869281 | 42869265 | 6 / 6 |
+| JP-update | 43121843 | 43121828 | 1 / 1 |
+
+The answers are environmental measurements. The complete native decimal
+benchmark labels establish these returned values; raw elapsed timing was
+not separately captured. JP-CD's additional frame observation changes its
+graphics benchmark label relative to the control run. Its visible story
+messages remain identical. Pixel comparisons use the captured run's answers,
+without changing the checked-in M2 fixture's 1/1 defaults.
+
+| Checkpoint | Command checkpoint | Indexed SHA-256 |
+|---|---|---|
+| JP-CD title | `title` | `f983e88d4b4b1b2c1306077e25ee12b34c053a09bbd7bfeaa3ba1eb68ef65de7` |
+| JP-update title | `title` | `9a27e25413485ff062a6dd74f2eec4e654b98d1021a850e87dbf02b713083935` |
+| First dialogue, both sets | `message:1` | `0fe20c9e81799b6cc6987c3f3f595c0527d3ff2aca74846fa3f5fb07c766d674` |
+| Second dialogue, both sets | `message:2` | `f37a81150966bbfd9931f00b3782dd47645e6e1f51589760e05ca4bdcccd9e5c` |
+| Third dialogue, both sets | `message:3` | `dfac991c5044dd9b18cae8fdd8d3ab7c0c754954ddae2b3382df6c6cb4e09be3` |
+| First menu, both sets | `choice:1 --highlight 5` | `43e1cdca128de2d469349323996a6da698733823e7a8d71ebbd0625bc99d1257` |
+| Map after ending a turn, both sets | `--choices 5 --at pc:13:0x145:2` | `1936ee4bdd0298d9333cfdffbc837d5ee557d795b6613d909b8510eb8f7f4491` |
+
+The sample-gated render regression checks both indexed and RGBA hashes in
+`tests/data/render-hashes.txt`. It uses Windows GDI; a missing Japanese font
+is reported explicitly. The equivalent font and frame tests print a skip
+message where that rasterizer or the selected face is unavailable.
+This compares stable frames, not intermediate reveal frames, input latency
+or a complete playthrough. See [graphics limits](../formats/graphics.md).
+
 ## Not tested
 
 - Scenario paths beyond the two documented menus; executing the changed
-  JP-update page 50; other graphical pointer screens; engine rendering,
+  JP-update page 50; other graphical pointer screens; rendering outside
+  the twelve headless checkpoints,
   audio, complete menus, persistent saves/settings and a playthrough.
 - Other native runtime builds, titles, footer signatures or packing variants.
-- PMS/RIFF content semantics and SCO command effects outside the documented
+- Other image formats/depths, RIFF content semantics and SCO command effects outside the documented
   VM subset. M1 decoding alone does not establish execution behavior.
 - Native Linux execution, Unix symlink behavior, resource-exhaustion failure
   injection, whole-extraction rollback, and archives larger than 4 GiB.

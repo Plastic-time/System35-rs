@@ -4,7 +4,7 @@
 
 用 Rust 重写的 AliceSoft System 3.5 视觉小说引擎，第一部目标是《鬼畜王ランス》（1996）。
 
-**进度：** M2 已完成，下一步是 M3。CLI 能查看和解出 ALD 卷集，反汇编 SCO 页并输出静态文本。VM 按剧情顺序执行开场，合并动态文字，接受编号选项。位图菜单的点击由调用者用输入文件提供。两套日文剧本都能到达第一个菜单，并继续推进一周。画面、声音、持久存档和完整通关仍未完成。见[里程碑](#里程碑)。
+**进度：** M2 已完成，M3 已能无窗口出帧。CLI 能查看和解出 ALD 卷集，反汇编 SCO 页并输出静态文本。VM 按剧情顺序执行开场，合并动态文字，接受编号选项。位图菜单的点击由调用者用输入文件提供。两套日文剧本都能到达第一个菜单，并继续推进一周。Windows 上的 `render` 使用原生 GDI 字体，输出索引色 PNG。开场、菜单和地图的 12 个检查点已与原版逐像素一致。交互画面、声音、持久存档和完整通关仍未完成。见[里程碑](#里程碑)。
 
 本仓库只有引擎代码，不含任何游戏数据，请自备游戏。
 
@@ -12,17 +12,18 @@
 
 | Crate | 作用 |
 |---|---|
-| `system35-core` | ALD 封包、SCO 剧本、虚拟机。只用标准库。 |
-| `system35-cli` | `system35` 命令：查看、解包、反汇编、跟踪。 |
+| `system35-core` | ALD 封包、SCO 剧本、PMS 解码、虚拟机。只用标准库。 |
+| `system35-host` | 索引色画布、调色板、软件绘图、GDI 文字和 PNG。 |
+| `system35-cli` | `system35` 命令：查看、解包、反汇编、跟踪、出帧。 |
 
-窗口、渲染、声音的宿主 crate 从 M3 开始加。
+桌面显示和输入将在无窗口渲染器的基础上继续实现。
 
 ## 里程碑
 
 1. **M0 封包（已完成）**：ALD 链接表、分卷和解包。
 2. **M1 剧本（已完成）**：解码 SCO 页、反汇编、逐字节回编。
 3. **M2 文字虚拟机（已完成）**：在终端跑剧本，打印台词，做选择。
-4. **M3 画面**：PMS/QNT/VSP 图像、立绘、文字框、字体。
+4. **M3 画面（进行中）**：索引色 PMS 渲染和字体；桌面输入和动画仍未完成。
 5. **M4 声音**：WAV 音效、音乐轨、MIDI。
 6. **M5 存读档、菜单、设置。**
 7. **M6 通关一部游戏**，记在 `docs/games/`。
@@ -85,6 +86,17 @@ cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-line
 `--input` 文件提供指针和测速答复；桌面参数采用可覆盖的固定值。
 存档保存在本次运行的内存中。游戏输入夹具见 [CLI 用法](docs/cli.md)。
 当前范围、宿主替代行为和 `--step-limit` 见 [VM 记录](docs/formats/vm.md)。
+
+## 渲染一帧
+
+```text
+cargo run -p system35-cli -- render <game-data-dir> --at title --out title.png
+cargo run -p system35-cli -- render <game-data-dir> --input <input-file> --at message:1 --out message.png
+```
+
+传入完整的图像和剧本 ALD 分卷。`--font` 可覆盖默认的 MS PGothic。
+缺少所选日文字体时会明确报错。渲染器保留调色板索引，不进行实时播放。
+详见 [CLI 用法](docs/cli.md#render-indexed-frames)和[画面语义](docs/formats/graphics.md)。
 
 ## 参与贡献
 
