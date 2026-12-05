@@ -124,7 +124,7 @@ pub fn disassemble(
         "; page={} magic=S350 header={} size={} source=",
         page.header.page_id, page.header.header_size, page.header.file_size
     )?;
-    decoded(page.header.name, SHIFT_JIS, out)?;
+    decoded(page.header.name, encoding, out)?;
     writeln!(out, " code-page={}", encoding.name())?;
     for instruction in page.instructions.iter() {
         let instruction = instruction.map_err(io::Error::other)?;
@@ -140,7 +140,20 @@ pub fn disassemble(
                         Operand::Byte(value) => write!(out, "u8:{value}")?,
                         Operand::Target(value) => write!(out, "@{value:08x}")?,
                         Operand::Expression(expr) => write!(out, "{expr}")?,
-                        Operand::Variable(var) => write!(out, "v{}", var.index)?,
+                        Operand::Variable(var) => {
+                            write!(
+                                out,
+                                "{}(v{},{},high-bit={}",
+                                if var.suffix.is_some() { "R" } else { "V" },
+                                var.index,
+                                if var.wide { "word" } else { "byte" },
+                                u8::from(var.high_bit)
+                            )?;
+                            if let Some(suffix) = var.suffix {
+                                write!(out, ",suffix={suffix:02x}")?;
+                            }
+                            out.write_all(b")")?;
+                        }
                         Operand::String(bytes) => decoded(bytes, encoding, out)?,
                     }
                 }

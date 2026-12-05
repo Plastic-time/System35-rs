@@ -68,7 +68,10 @@ cargo run -p system35-cli -- sco text <game>SA.ALD
 Disassembly shows offsets, opcodes, decoded operands and raw bytes. Text
 output includes the page ID, offset, text/choice kind, quoted text and raw
 hex. Both commands accept all volumes of one scenario set. `--encoding`
-selects the display code page; the default is Shift_JIS. Raw bytes remain
+selects the display code page for text and source-name display; the default
+is Shift_JIS. `--name` matches the exact, strictly decoded Shift_JIS ALD
+entry name. Variable operands include R/V form, width, high bit and suffix.
+Closing the output pipe exits quietly with success. Raw bytes remain
 available independently of decoding. Static text does not evaluate dynamic
 H/X insertions or execute choices.
 

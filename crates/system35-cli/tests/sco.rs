@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "../../system35-core/tests/support/mod.rs"]
@@ -154,6 +155,100 @@ fn display_code_page_changes_decoding_and_keeps_the_scenario_bytes() {
             .output()
             .unwrap(),
         "unknown display code page",
+    );
+}
+
+#[test]
+fn header_source_name_uses_the_selected_display_code_page() {
+    let temp = Fixture::new();
+    let path = temp.archive('A', 0, b"A", &[b"first.SCO"], &[(1, 1)]);
+    let mut bytes = fs::read(&path).unwrap();
+    let start = bytes.windows(4).position(|magic| magic == b"S350").unwrap();
+    bytes[start + 16..start + 32].fill(0);
+    bytes[start + 16..start + 18].copy_from_slice(&2u16.to_le_bytes());
+    bytes[start + 18..start + 20].copy_from_slice(b"\x82\xa0");
+    fs::write(&path, bytes).unwrap();
+    let sjis = success(cli("disasm").arg(&path).output().unwrap());
+    let other = success(
+        cli("disasm")
+            .arg(&path)
+            .args(["--encoding", "windows-1252"])
+            .output()
+            .unwrap(),
+    );
+    assert!(sjis.contains("source=\"あ\""));
+    assert!(other.contains("source=\"‚\u{a0}\""), "{other}");
+    assert_eq!(
+        sjis.lines().skip(1).collect::<Vec<_>>(),
+        other.lines().skip(1).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn disassembly_shows_reference_form_width_high_bit_and_raw_suffix() {
+    let temp = Fixture::new();
+    let path = temp.archive(
+        'A',
+        0,
+        b"DR\x01\x55DR\xc0\x02\x00!\x03\x41\x7f!\xc0\x04\x40\x7fA",
+        &[b"first.SCO"],
+        &[(1, 1)],
+    );
+    let text = success(cli("disasm").arg(&path).output().unwrap());
+    for form in [
+        "R(v1,byte,high-bit=0,suffix=55)",
+        "R(v2,word,high-bit=1,suffix=00)",
+        "V(v3,byte,high-bit=0)",
+        "V(v4,word,high-bit=1)",
+    ] {
+        assert!(text.contains(form), "missing {form}: {text}");
+    }
+}
+
+#[test]
+fn closed_stdout_exits_quietly_with_success() {
+    let temp = Fixture::new();
+    let path = temp.archive('A', 0, &vec![b'R'; 16384], &[b"first.SCO"], &[(1, 1)]);
+    let mut child = cli("disasm")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdout.take().unwrap();
+    pipe.read_exact(&mut [0; 64]).unwrap();
+    drop(pipe);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn name_selection_keeps_exact_strict_shift_jis_matching() {
+    let temp = Fixture::new();
+    let path = temp.archive(
+        'A',
+        0,
+        b"A",
+        &[b"first.SCO", b"\x82\xa0.SCO"],
+        &[(1, 1), (1, 2)],
+    );
+    for name in [" first.SCO", "first.SCO ", "FIRST.SCO", "‚\u{a0}.SCO"] {
+        failure(
+            cli("disasm")
+                .arg(&path)
+                .args(["--name", name, "--encoding", "windows-1252"])
+                .output()
+                .unwrap(),
+            "no matching",
+        );
+    }
+    success(
+        cli("disasm")
+            .arg(&path)
+            .args(["--name", "あ.SCO", "--encoding", "windows-1252"])
+            .output()
+            .unwrap(),
     );
 }
 

@@ -157,8 +157,13 @@ state. Raw message bytes are always retained. MS/MT strings are displayed
 as their raw code-page strings in the disassembler.
 
 **Derived CLI behavior:** default decoding is Shift_JIS. `--encoding` selects
-the caller's display code page. It does not alter scanner boundaries or raw
-bytes. `sco text` emits page ID, hexadecimal offset, `text`/`choice`, quoted
+the caller's display code page, including the header source-name display.
+It does not alter scanner boundaries or raw bytes. `--name` keeps strict,
+exact Shift_JIS decoding of the ALD entry name, as in `ald`; it does not
+trim, case-fold or accept replacement characters for invalid bytes.
+Variable operands show R/V form, byte/word width, high bit and R's raw
+suffix, for example `R(v1,byte,high-bit=0,suffix=55)`. A closed output pipe
+exits quietly with success. `sco text` emits page ID, hexadecimal offset, `text`/`choice`, quoted
 decoded text, and raw hex. Adjacent message label fragments are combined;
 commands such as H/X still divide static text events. This is code order,
 not an executed transcript or a substitution of dynamic strings.
@@ -460,9 +465,15 @@ Repeat the direct comparison with a local reader; it builds no other project:
 node tools/verify-sco.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>
 ```
 
-The helper checks the exact native text/kind prefix and the documented data
-suffix counts. It records data ranges, suffix hashes, line counts, reader
-identity and opcode coverage. It does not patch samples or the reader.
+The helper checks the exact native text/kind/offset prefix and the documented
+data suffix counts. Every extra oracle event must have an offset inside a
+half-open DATA/TABLE range. Offset instrumentation runs only in an in-memory
+copy of the supplied reader; its complete event values must match those
+from the unchanged reader before comparison. Source anchors are checked.
+The helper records extra offsets, data ranges, suffix hashes, line counts,
+reader identity and opcode coverage. It does not modify samples or reader
+files. CLI disassembly fingerprints changed with the explicit R/V display;
+text fingerprints and page/record counts stayed unchanged.
 
 ## Storage and allocation
 
@@ -497,8 +508,8 @@ Allocation failure returns `AllocationFailed` with the page and offset.
 **Measured on Windows x86_64, rustc 1.100.0, release:** each row runs in a
 fresh process and measures Windows Job `PeakProcessMemoryUsed` (private
 commit, not working set). The input and complete decoded Page stay alive.
-Fixtures reproduce the review's nominal 16,000,000-byte body, including its
-final `A` and per-jump self targets; they are not 16 MiB fixtures. The same
+Fixtures use a nominal 16,000,000-byte body, including a final `A` and
+per-jump self targets; they are not 16 MiB fixtures. The same
 measurement helper and exact input bytes are used before and after.
 
 | Shape | Input bytes | Records | Peak bytes, before → after | MiB, before → after | Peak / input, before → after |

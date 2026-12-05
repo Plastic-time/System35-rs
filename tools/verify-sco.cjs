@@ -5,17 +5,51 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {spawnSync} = require('node:child_process');
+const Module = require('node:module');
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const dataEvents = new Map([[3, 56], [11, 9], [17, 1], [23, 8], [197, 2]]);
 
-function compareEvents(actual, reference, extra) {
+function compareEvents(actual, reference, extra, ranges = []) {
     if (reference.length !== actual.length + extra) throw Error('unexpected oracle event count');
     for (let i = 0; i < actual.length; i++) {
         if (actual[i].text !== reference[i].text || actual[i].kind !== reference[i].kind) {
             throw Error(`text/kind mismatch at event ${i}`);
         }
+        if (!Number.isInteger(actual[i].at) || actual[i].at !== reference[i].at) throw Error(`offset mismatch at event ${i}`);
     }
+    for (const event of reference.slice(actual.length)) {
+        if (!Number.isInteger(event.at)) throw Error('oracle event has no offset');
+        if (!ranges.some(([start,end]) => event.at >= start && event.at < end)) {
+            throw Error(`extra oracle event at ${event.at} outside DATA/TABLE`);
+        }
+    }
+}
+
+function instrumentOffsets(source) {
+    const start = source.indexOf('function walk(');
+    const end = source.indexOf('function scoLines(', start);
+    if (start < 0 || end < 0) throw Error('reader has no supported walk source');
+    let body = source.slice(start,end);
+    for (const [anchor, replacement, count] of [
+        ['bad=0;', 'bad=0,eventOffset=hdr;', 1],
+        ['text:t,kind:', 'at:eventOffset,text:t,kind:', 1],
+        ['const top=p,b=c[p];', 'const top=p,b=c[p];eventOffset=top;', 1],
+        ['messageRun(c,p,utf8)', 'messageRun(c,(eventOffset=p),utf8)', 2],
+    ]) {
+        if (body.split(anchor).length - 1 !== count) throw Error('reader offset instrumentation anchors changed');
+        body = body.split(anchor).join(replacement);
+    }
+    return source.slice(0,start) + body + source.slice(end);
+}
+
+function readerWithOffsets(readerPath) {
+    const filename = fs.realpathSync(readerPath);
+    const instrumented = new Module(filename, module);
+    instrumented.filename = filename;
+    instrumented.paths = Module._nodeModulePaths(path.dirname(filename));
+    instrumented._compile(instrumentOffsets(fs.readFileSync(filename,'utf8')), filename);
+    return instrumented.exports;
 }
 
 function collectNativeEvents(records) {
@@ -27,7 +61,7 @@ function collectNativeEvents(records) {
             const text = JSON.parse(record.operands);
             const previous = events[events.length - 1];
             if (adjacent && previous.kind === kind) previous.text += text;
-            else events.push({kind, text});
+            else events.push({at:record.offset, kind, text});
             adjacent = true;
         } else {
             adjacent = false;
@@ -87,7 +121,7 @@ function parseText(text) {
         if (fields.length !== 5 || !/^(text|choice)$/.test(fields[2])) throw Error('invalid text record');
         const id = +fields[0];
         if (!pages.has(id)) pages.set(id, []);
-        pages.get(id).push({kind: fields[2], text: JSON.parse(fields[3])});
+        pages.get(id).push({at:parseInt(fields[1],16), kind: fields[2], text: JSON.parse(fields[3])});
     }
     return pages;
 }
@@ -96,6 +130,7 @@ function main(args) {
     const [root, executable, readerPath] = args;
     if (args.length !== 3) throw Error('usage: node tools/verify-sco.cjs <Japanese-samples> <system35-exe> <alicesoft.cjs>');
     const reader = require(path.resolve(readerPath));
+    const offsetReader = readerWithOffsets(readerPath);
     const registered = new Map(fs.readFileSync(path.join(__dirname, '../crates/system35-cli/tests/data/sco-hashes.txt'), 'utf8')
         .split('\n').filter(line => line && !line.startsWith('#')).map(line => {
             const row = line.trim().split(/\s+/);
@@ -146,18 +181,24 @@ function main(args) {
                     const events = collectNativeEvents(records);
                     const actual = events.filter(event => event.text !== undefined);
                     compareEvents(actual, textPages.get(entry.link) || [], 0);
-                    const reference = reader.walk(sco).filter(event => event.text !== undefined)
-                        .map(event => ({kind: event.kind, text: typeof event.text === 'string' ? event.text : new TextDecoder('shift_jis').decode(event.text)}));
+                    const originalEvents = reader.walk(sco);
+                    const offsetEvents = offsetReader.walk(sco);
+                    const eventValues = events => events.map(e => [e.kind,e.text,e.page,e.br]);
+                    if (JSON.stringify(eventValues(originalEvents)) !== JSON.stringify(eventValues(offsetEvents))) {
+                        throw Error('offset instrumentation changed oracle events');
+                    }
+                    const reference = offsetEvents.filter(event => event.text !== undefined)
+                        .map(event => ({at:event.at, kind: event.kind, text: typeof event.text === 'string' ? event.text : new TextDecoder('shift_jis').decode(event.text)}));
                     const allowance = dataEvents.get(entry.link) || 0;
-                    compareEvents(actual, reference, allowance);
+                    const ranges = records.filter(record => ['DATA', 'TABLE'].includes(record.opcode))
+                        .map(record => [record.offset, record.offset + record.raw.length / 2]);
+                    compareEvents(actual, reference, allowance, ranges);
                     const actualLines = lines(events);
                     const referenceLines = reader.scoLines(sco);
                     if (!allowance && JSON.stringify(actualLines) !== JSON.stringify(referenceLines)) {
                         throw Error(`line grouping differs on page ${entry.link}`);
                     }
                     if (allowance) {
-                        const ranges = records.filter(record => ['DATA', 'TABLE'].includes(record.opcode))
-                            .map(record => [record.offset, record.offset + record.raw.length / 2]);
                         if (!ranges.length) throw Error('oracle exception has no explicit data region');
                         const lineMismatches = [];
                         for (let i = 0; i < Math.max(actualLines.length, referenceLines.length); i++) {
@@ -174,6 +215,7 @@ function main(args) {
                         }
                         report.differences.push({page: entry.link, extraEvents: allowance, nativeLines: actualLines.length, oracleLines: referenceLines.length,
                             lineMismatches, nativeLinesSha256: hash(JSON.stringify(actualLines)), oracleLinesSha256: hash(JSON.stringify(referenceLines)),
+                            extraOffsets: reference.slice(actual.length).map(event => event.at),
                             oracleTailSha256: hash(JSON.stringify(reference.slice(actual.length))), ranges});
                     }
                     for (const record of records) {
@@ -206,4 +248,4 @@ if (require.main === module) {
     try { console.log(JSON.stringify(main(process.argv.slice(2)), null, 2)); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = {compareEvents, collectNativeEvents, lines, parseDisassembly, parseText};
+module.exports = {compareEvents, collectNativeEvents, lines, parseDisassembly, parseText, instrumentOffsets};
