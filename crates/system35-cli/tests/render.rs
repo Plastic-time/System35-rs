@@ -97,6 +97,14 @@ fn render_rejects_bad_and_repeated_options_before_opening_game_files() {
         vec!["--at", "title", "--at", "title", "--out", "frame.png"],
         vec!["--at", "title"],
         vec!["--at", "title", "--out", "frame.ald"],
+        vec![
+            "--at",
+            "message:1",
+            "--highlight",
+            "1",
+            "--out",
+            "frame.png",
+        ],
     ] {
         let output = render(Path::new("absent-render-data"), &args);
         assert!(!output.status.success());
@@ -141,6 +149,66 @@ fn headless_render_executes_the_vm_and_preserves_an_existing_output() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("already exists"));
     assert_eq!(fs::read(out).unwrap(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_highlight_applies_only_to_the_target_menu() {
+    if !font_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.graphics();
+    let first = 32 + 9u32;
+    let mut body = b"$".to_vec();
+    body.extend(first.to_le_bytes());
+    body.extend(b"\x82\xa0$]");
+    let second = first + 25;
+    for _ in 0..3 {
+        body.push(b'$');
+        body.extend(second.to_le_bytes());
+        body.extend(b"\x82\xa0$");
+    }
+    body.extend(b"]ZZ\0");
+    fixture.scenario(&body);
+    let out = fixture.0.join("FRAME.PNG");
+    let output = render(
+        &fixture.0,
+        &[
+            "--at",
+            "choice:2",
+            "--highlight",
+            "3",
+            "--choices",
+            "1",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unusable_output_path_is_named_before_the_vm_runs() {
+    let fixture = Fixture::new();
+    fixture.graphics();
+    fixture.scenario(b"G\0\x41\x7fZZ\0");
+    let out = fixture.0.join("absent").join("frame.png");
+    let output = render(
+        &fixture.0,
+        &["--at", "title", "--out", out.to_str().unwrap()],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot create render output"), "{stderr}");
+    assert!(stderr.contains("absent"), "{stderr}");
+    assert!(!stderr.contains("rendered:"), "{stderr}");
 }
 
 #[cfg(windows)]

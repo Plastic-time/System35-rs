@@ -71,7 +71,9 @@ struct RenderHost {
     failure: Option<Error>,
     title: bool,
     reached: bool,
-    highlight: Option<usize>,
+    /// The one-based menu to highlight and the zero-based option.
+    highlight: Option<(usize, usize)>,
+    menus: usize,
 }
 
 impl RenderHost {
@@ -136,14 +138,16 @@ impl Host for RenderHost {
         self.effect(result)
     }
     fn menu(&mut self, options: &[ChoiceOption]) -> std::result::Result<(), ErrorKind> {
-        let result = self
-            .scene
-            .menu(options)
-            .and_then(|()| match self.highlight {
-                Some(index) if index < options.len() => self.scene.highlight(index),
-                Some(_) => Err(Error::Bounds("menu highlight")),
-                None => Ok(()),
-            });
+        let result = self.scene.menu(options).and_then(|()| {
+            self.menus += 1;
+            match self.highlight {
+                Some((menu, index)) if menu == self.menus && index < options.len() => {
+                    self.scene.highlight(index)
+                }
+                Some((menu, _)) if menu == self.menus => Err(Error::Bounds("menu highlight")),
+                _ => Ok(()),
+            }
+        });
         self.effect(result)
     }
     fn menu_closed(&mut self) -> std::result::Result<(), ErrorKind> {
@@ -247,13 +251,20 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         }
     }
     let at = at.ok_or("render requires --at")?;
+    let highlight = match (highlight, &at) {
+        (None, _) => None,
+        (Some(option), At::Choice(menu)) => Some((*menu, option)),
+        (Some(_), _) => return Err("--highlight requires --at choice:N".into()),
+    };
     let out = Path::new(out.ok_or("render requires --out")?);
-    if out.extension() != Some(OsStr::new("png")) {
+    if !out
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
         return Err("--out requires a .png filename".into());
     }
-    if out.exists() {
-        return Err("render output already exists".into());
-    }
+    let output = Output::create(out)?;
     let started = Instant::now();
     let mut host = RenderHost {
         environment: TextHost::new(seed, baseline),
@@ -263,6 +274,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         title: at == At::Title,
         reached: false,
         highlight,
+        menus: 0,
     };
     host.scene.set_font(font.unwrap_or("MS PGothic"))?;
     if let Some(file) = input_file {
@@ -337,8 +349,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         }
     }
     let frame = host.scene.frame()?;
-    let file = OpenOptions::new().write(true).create_new(true).open(out)?;
-    frame.write_png(file)?;
+    output.finish(&frame)?;
     eprintln!(
         "rendered: {}x{} instructions={} messages={} choices={} seed={} clock-baseline={} font={} elapsed-ms={:.3}",
         frame.width,
@@ -365,6 +376,48 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         );
     }
     Ok(0)
+}
+
+/// The PNG is created before the VM runs, so an unusable path fails at
+/// once. A render that does not finish removes the file again.
+struct Output<'a> {
+    path: &'a Path,
+    file: Option<File>,
+    written: bool,
+}
+
+impl<'a> Output<'a> {
+    fn create(path: &'a Path) -> Result<Self> {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => Ok(Self {
+                path,
+                file: Some(file),
+                written: false,
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(format!("render output already exists: {}", path.display()).into())
+            }
+            Err(error) => {
+                Err(format!("cannot create render output {}: {error}", path.display()).into())
+            }
+        }
+    }
+
+    fn finish(mut self, frame: &system35_host::Frame) -> Result<()> {
+        let file = self.file.take().ok_or("render output already written")?;
+        frame.write_png(file)?;
+        self.written = true;
+        Ok(())
+    }
+}
+
+impl Drop for Output<'_> {
+    fn drop(&mut self) {
+        if !self.written {
+            self.file = None;
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
 }
 
 #[cfg(test)]

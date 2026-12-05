@@ -67,13 +67,16 @@ system35 render <game-data-dir> --input <input-file> --choices 5 --at pc:13:0x14
 The data directory must contain the complete G and S ALD sets. The renderer
 executes the same VM as `run` and writes an indexed PNG with 256 palette
 entries. It creates no window, writes no game files and refuses an existing
-output. PNG generation requires a `.png` output filename.
+output. PNG generation requires a `.png` output filename, in any case.
+The output file is created before the VM runs, so an unusable path fails at
+once; a render that stops with an error removes it again.
 
 `title` stops at the first pointer query after the scenario has drawn its
 input screen. `message:N` stops after the Nth visible message buffer is
 drawn. `choice:N` stops after the Nth menu is drawn. Counts are positive;
 offscreen text does not count as a visible message. `--highlight N` draws
-the two native outlines around a one-based menu option.
+the two native outlines around a one-based option of the `choice:N` menu.
+It applies to no other menu and requires a `choice:N` checkpoint.
 
 `pc:P:0xOFFSET[:VISIT]` stops before an instruction at a zero-based page and
 hexadecimal offset. VISIT defaults to one. The extra event used to flush a
