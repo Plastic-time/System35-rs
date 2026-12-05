@@ -2,6 +2,55 @@
 
 use crate::{Error, input::KeyRepeat, timing};
 
+/// Retain logical indices actually submitted by CE, independently of other
+/// changes already made to its source DIB before the partial submissions.
+pub fn update_shown(
+    shown: &mut Option<crate::Frame>,
+    surface: &crate::Surface,
+    palette: &crate::Palette,
+    viewport: crate::Rect,
+    regions: &[crate::Rect],
+) -> Result<(), Error> {
+    let size = (viewport.width, viewport.height);
+    if shown.as_ref().is_none_or(|frame| {
+        (frame.width, frame.height) != size
+            || frame.indices.len() as u64 != u64::from(size.0) * u64::from(size.1)
+    }) {
+        *shown = Some(crate::Frame {
+            width: size.0,
+            height: size.1,
+            indices: surface.region(viewport)?,
+            palette: *palette,
+        });
+    }
+    let frame = shown.as_mut().ok_or(Error::Bounds("shown frame"))?;
+    for dirty in regions {
+        let left =
+            (i64::from(dirty.x) - i64::from(viewport.x)).clamp(0, i64::from(size.0)) as usize;
+        let top = (i64::from(dirty.y) - i64::from(viewport.y)).clamp(0, i64::from(size.1)) as usize;
+        let right = (i64::from(dirty.x) + i64::from(dirty.width) - i64::from(viewport.x))
+            .clamp(0, i64::from(size.0)) as usize;
+        let bottom = (i64::from(dirty.y) + i64::from(dirty.height) - i64::from(viewport.y))
+            .clamp(0, i64::from(size.1)) as usize;
+        if left >= right || top >= bottom {
+            continue;
+        }
+        let source = surface.region(crate::Rect::new(
+            viewport.x + left as i32,
+            viewport.y + top as i32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ))?;
+        for (row, y) in (top..bottom).enumerate() {
+            let at = y * size.0 as usize + left;
+            frame.indices[at..at + right - left]
+                .copy_from_slice(&source[row * (right - left)..(row + 1) * (right - left)]);
+        }
+    }
+    frame.palette = *palette;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Pump {
     pub open: bool,
@@ -120,6 +169,28 @@ pub fn y3(window: &mut impl Window, frames: u16, interrupt: bool) -> Result<u16,
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn partial_shown_indices_use_the_viewport_origin_and_leave_other_pixels_unsubmitted() {
+        let mut surface = crate::Surface::new(8, 4).unwrap();
+        surface.fill(crate::Rect::new(2, 1, 3, 2), 5);
+        let palette = [[0; 3]; 256];
+        let mut shown = Some(crate::Frame {
+            width: 3,
+            height: 2,
+            indices: vec![7; 6],
+            palette,
+        });
+        update_shown(
+            &mut shown,
+            &surface,
+            &palette,
+            crate::Rect::new(2, 1, 3, 2),
+            &[crate::Rect::new(3, 2, 1, 1)],
+        )
+        .unwrap();
+        assert_eq!(shown.unwrap().indices, [7, 7, 7, 7, 5, 7]);
+    }
 
     #[derive(Clone, Copy)]
     struct Sample {

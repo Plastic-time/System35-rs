@@ -8,7 +8,7 @@ use std::rc::Rc;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::OnceLock;
 
-use system35_host::{Frame, MAX_PIXELS, MAX_SIDE};
+use system35_host::{Frame, MAX_PIXELS, MAX_SIDE, Rect};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -243,6 +243,7 @@ struct Events {
     active: Cell<bool>,
     client: Cell<(u32, u32)>,
     logical: Cell<(u32, u32)>,
+    source: Cell<Rect>,
     position: Cell<(i32, i32)>,
     last_pointer: Cell<[u16; 2]>,
     inside: Cell<bool>,
@@ -261,6 +262,7 @@ impl Default for Events {
             active: Cell::new(false),
             client: Cell::new(INITIAL_SIZE),
             logical: Cell::new(INITIAL_SIZE),
+            source: Cell::new(Rect::new(0, 0, INITIAL_SIZE.0, INITIAL_SIZE.1)),
             position: Cell::new((0, 0)),
             last_pointer: Cell::new([0, 0]),
             inside: Cell::new(false),
@@ -417,6 +419,7 @@ impl Window {
             return Err(Error::FrameDimensions);
         }
         let size = (frame.width, frame.height);
+        self.events.source.set(Rect::new(0, 0, size.0, size.1));
         {
             let mut buffer = self.events.buffer.borrow_mut();
             if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
@@ -437,6 +440,90 @@ impl Window {
         )?;
         check(unsafe { UpdateWindow(handle) }, "UpdateWindow")?;
         self.failure()
+    }
+
+    /// Convert the DIB once, then submit each native dirty rectangle directly.
+    pub fn present_surface_regions(
+        &self,
+        frame: &Frame,
+        viewport: Rect,
+        regions: &[Rect],
+    ) -> Result<(), Error> {
+        if frame.width == 0
+            || frame.height == 0
+            || frame.width > MAX_SIDE
+            || frame.height > MAX_SIDE + 16
+            || frame.indices.len() as u64 != u64::from(frame.width) * u64::from(frame.height)
+            || frame.indices.len() > MAX_PIXELS
+            || viewport.x < 0
+            || viewport.y < 0
+            || i64::from(viewport.x) + i64::from(viewport.width) > i64::from(frame.width)
+            || i64::from(viewport.y) + i64::from(viewport.height) > i64::from(frame.height)
+        {
+            return Err(Error::FrameDimensions);
+        }
+        let handle = self.handle()?;
+        self.events.frozen.set(false);
+        self.events.source.set(viewport);
+        {
+            let mut buffer = self.events.buffer.borrow_mut();
+            let size = (frame.width, frame.height);
+            if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
+                *buffer = Some(Buffer::new(size)?);
+            }
+            buffer
+                .as_mut()
+                .ok_or(Error::FrameDimensions)?
+                .write(frame)?;
+        }
+        self.set_viewport_size((viewport.width, viewport.height))?;
+        // SAFETY: the HWND and source buffer remain owned on this GUI thread.
+        // Each acquired client DC is released, including on a projection error.
+        // StretchBlt reads the live DIB synchronously and the DC clips its output.
+        unsafe {
+            let dc = GetDC(handle);
+            if dc.is_null() {
+                return Err(last_error("GetDC"));
+            }
+            let result = (|| {
+                SetStretchBltMode(dc, COLORONCOLOR);
+                let buffer = self.events.buffer.borrow();
+                let buffer = buffer.as_ref().ok_or(Error::FrameDimensions)?;
+                for &region in regions {
+                    let Some(blit) = system35_host::timing::dirty_blit(
+                        viewport,
+                        region,
+                        self.events.client.get(),
+                    )
+                    .map_err(|_| Error::FrameDimensions)?
+                    else {
+                        continue;
+                    };
+                    let source = blit.source;
+                    let destination = blit.destination;
+                    let dimension = |n| i32::try_from(n).map_err(|_| Error::FrameDimensions);
+                    check(
+                        StretchBlt(
+                            dc,
+                            destination.x,
+                            destination.y,
+                            dimension(destination.width)?,
+                            dimension(destination.height)?,
+                            buffer.dc,
+                            source.x,
+                            source.y,
+                            dimension(source.width)?,
+                            dimension(source.height)?,
+                            SRCCOPY,
+                        ),
+                        "StretchBlt",
+                    )?;
+                }
+                Ok(())
+            })();
+            ReleaseDC(handle, dc);
+            result
+        }
     }
 
     /// Drains this GUI thread's messages. False means this window was closed.
@@ -730,6 +817,7 @@ unsafe fn paint(handle: HWND, events: &Events) -> Result<(), Error> {
             )
         } else if let Some(buffer) = events.buffer.borrow().as_ref() {
             let client = events.client.get();
+            let source = events.source.get();
             if client.0 == 0 || client.1 == 0 {
                 Ok(())
             } else {
@@ -742,10 +830,10 @@ unsafe fn paint(handle: HWND, events: &Events) -> Result<(), Error> {
                         client.0 as i32,
                         client.1 as i32,
                         buffer.dc,
-                        0,
-                        0,
-                        buffer.size.0 as i32,
-                        buffer.size.1 as i32,
+                        source.x,
+                        source.y,
+                        source.width as i32,
+                        source.height as i32,
                         SRCCOPY,
                     ),
                     "StretchBlt",

@@ -77,6 +77,37 @@ fn window_frozen_white_frame_repaints_black_on_expose_and_viewport_resize() {
     });
 }
 
+#[test]
+fn window_partial_blits_keep_independent_rounding_at_noninteger_scale() {
+    on_hidden_desktop(|| {
+        let window = Window::new().unwrap();
+        let mut base = frame(3, 3);
+        base.indices.fill(0);
+        base.palette = [[0; 3]; 256];
+        base.palette[1] = [255, 0, 0];
+        window.present(&base).unwrap();
+        resize(&window, (181, 121));
+        window.pump().unwrap();
+        let mut surface = Frame {
+            width: 5,
+            height: 5,
+            indices: vec![0; 25],
+            palette: base.palette,
+        };
+        surface.indices[12] = 1;
+        window
+            .present_surface_regions(&surface, Rect::new(1, 1, 3, 3), &[Rect::new(2, 2, 1, 1)])
+            .unwrap();
+        assert_eq!(pixel(&window, 60, 40), [255, 0, 0]);
+        assert_eq!(pixel(&window, 119, 79), [255, 0, 0]);
+        assert_eq!(
+            pixel(&window, 120, 80),
+            [0; 3],
+            "extent is floor(width*scale), not a full-frame resample"
+        );
+    });
+}
+
 fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
     if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP: window tests require an isolated desktop (SYSTEM35_TEST_DESKTOP)");

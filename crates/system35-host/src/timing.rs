@@ -1,6 +1,56 @@
 //! Clock-independent schedules used by the native drawing commands.
 
-use crate::{Error, Frame, Rect};
+use crate::{Error, Frame, Palette, Rect, Surface};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirtyBlit {
+    pub source: Rect,
+    pub destination: Rect,
+}
+
+/// 0x418E87 projects origin and extent separately, without clipping the
+/// source to the viewport. The destination DC supplies the client clip.
+pub fn dirty_blit(
+    viewport: Rect,
+    dirty: Rect,
+    client: (u32, u32),
+) -> Result<Option<DirtyBlit>, Error> {
+    if viewport.width == 0 || viewport.height == 0 {
+        return Err(Error::Bounds("partial viewport"));
+    }
+    if i64::from(dirty.x) > i64::from(viewport.x) + i64::from(viewport.width)
+        || i64::from(dirty.y) > i64::from(viewport.y) + i64::from(viewport.height)
+        || i64::from(viewport.x) > i64::from(dirty.x) + i64::from(dirty.width)
+        || i64::from(viewport.y) > i64::from(dirty.y) + i64::from(dirty.height)
+    {
+        return Ok(None);
+    }
+    let coordinate = |value: i64, client: u32, logical: u32| {
+        i32::try_from(value * i64::from(client) / i64::from(logical))
+            .map_err(|_| Error::Bounds("partial projection"))
+    };
+    let extent = |value: u32, client: u32, logical: u32| {
+        u32::try_from(u64::from(value) * u64::from(client) / u64::from(logical))
+            .map_err(|_| Error::Bounds("partial projection"))
+    };
+    Ok(Some(DirtyBlit {
+        source: dirty,
+        destination: Rect::new(
+            coordinate(
+                i64::from(dirty.x) - i64::from(viewport.x),
+                client.0,
+                viewport.width,
+            )?,
+            coordinate(
+                i64::from(dirty.y) - i64::from(viewport.y),
+                client.1,
+                viewport.height,
+            )?,
+            extent(dirty.width, client.0, viewport.width)?,
+            extent(dirty.height, client.1, viewport.height)?,
+        ),
+    }))
+}
 
 /// Cursor helper 0x422C41: one interpolation step per tick *change*.
 /// Missed tick values do not cause catch-up steps; the final target is exact.
@@ -61,6 +111,25 @@ pub trait AnimationHost {
     /// Present only this DIB rectangle, leaving the rest of the window intact.
     fn present_region(&mut self, frame: &Frame, _: Rect) -> Result<(), Error> {
         self.present(frame)
+    }
+
+    fn present_regions(
+        &mut self,
+        surface: &Surface,
+        palette: &Palette,
+        viewport: Rect,
+        regions: &[Rect],
+    ) -> Result<(), Error> {
+        let frame = Frame {
+            width: viewport.width,
+            height: viewport.height,
+            indices: surface.region(viewport)?,
+            palette: *palette,
+        };
+        for &rect in regions {
+            self.present_region(&frame, rect)?;
+        }
+        Ok(())
     }
 }
 
@@ -243,6 +312,24 @@ pub const fn wait_ms(units: u16) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_blits_subtract_the_viewport_origin_and_project_extent_separately() {
+        let view = Rect::new(10, 20, 3, 3);
+        let dirty = Rect::new(11, 21, 1, 1);
+        let blit = dirty_blit(view, dirty, (5, 5)).unwrap().unwrap();
+        assert_eq!(blit.source, dirty);
+        assert_eq!(blit.destination, Rect::new(1, 1, 1, 1));
+        let before = dirty_blit(view, Rect::new(9, 19, 2, 2), (5, 5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.destination, Rect::new(-1, -1, 3, 3));
+        assert!(
+            dirty_blit(view, Rect::new(0, 0, 1, 1), (5, 5))
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn cursor_steps_follow_tick_changes_truncate_signed_deltas_and_finish_exactly() {

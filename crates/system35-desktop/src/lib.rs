@@ -49,7 +49,7 @@ mod unsupported {
     use std::rc::Rc;
 
     use super::Error;
-    use system35_host::Frame;
+    use system35_host::{Frame, Rect};
 
     pub struct Window(PhantomData<Rc<()>>);
 
@@ -59,6 +59,10 @@ mod unsupported {
         }
 
         pub fn present(&self, _: &Frame) -> Result<(), Error> {
+            Err(Error::WindowsOnly)
+        }
+
+        pub fn present_surface_regions(&self, _: &Frame, _: Rect, _: &[Rect]) -> Result<(), Error> {
             Err(Error::WindowsOnly)
         }
 

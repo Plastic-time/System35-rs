@@ -87,7 +87,6 @@ struct Driver<'a> {
     window: &'a mut Window,
     clock: &'a Clock,
     shown: &'a mut Option<Frame>,
-    viewport: Rect,
     keys: &'a mut KeyRepeat,
 }
 
@@ -117,29 +116,24 @@ impl AnimationHost for Driver<'_> {
         *self.shown = Some(copy_frame(frame)?);
         Ok(())
     }
-    fn present_region(&mut self, frame: &Frame, dirty: Rect) -> std::result::Result<(), Error> {
-        let Some(shown) = self
-            .shown
-            .as_mut()
-            .filter(|shown| shown.width == frame.width && shown.height == frame.height)
-        else {
-            return self.present(frame);
+    fn present_regions(
+        &mut self,
+        surface: &system35_host::Surface,
+        palette: &system35_host::Palette,
+        viewport: Rect,
+        regions: &[Rect],
+    ) -> std::result::Result<(), Error> {
+        system35_host::live::update_shown(self.shown, surface, palette, viewport, regions)?;
+        let source = Rect::new(0, 0, surface.width(), surface.allocated_height());
+        let frame = Frame {
+            width: source.width,
+            height: source.height,
+            indices: surface.region(source)?,
+            palette: *palette,
         };
-        let left = (i64::from(dirty.x) - i64::from(self.viewport.x))
-            .clamp(0, i64::from(frame.width)) as usize;
-        let top = (i64::from(dirty.y) - i64::from(self.viewport.y))
-            .clamp(0, i64::from(frame.height)) as usize;
-        let right = (i64::from(dirty.x) + i64::from(dirty.width) - i64::from(self.viewport.x))
-            .clamp(0, i64::from(frame.width)) as usize;
-        let bottom = (i64::from(dirty.y) + i64::from(dirty.height) - i64::from(self.viewport.y))
-            .clamp(0, i64::from(frame.height)) as usize;
-        for y in top..bottom {
-            let row = y * frame.width as usize;
-            shown.indices[row + left..row + right]
-                .copy_from_slice(&frame.indices[row + left..row + right]);
-        }
-        shown.palette = frame.palette;
-        self.window.present(shown).map_err(platform)
+        self.window
+            .present_surface_regions(&frame, viewport, regions)
+            .map_err(platform)
     }
     fn wait_until(&mut self, deadline: u32) -> std::result::Result<(), Error> {
         self.until(deadline, false).map(|_| ())
@@ -215,7 +209,6 @@ impl PlayHost {
             window: &mut self.window,
             clock: &self.clock,
             shown: &mut self.shown,
-            viewport: self.scene.viewport(),
             keys: &mut self.keys,
         }
         .present(&frame);
@@ -310,7 +303,6 @@ impl Host for PlayHost {
                 window: &mut self.window,
                 clock: &self.clock,
                 shown: &mut self.shown,
-                viewport: self.scene.viewport(),
                 keys: &mut self.keys,
             };
             let result = self.scene.animate(op, values, &mut driver);

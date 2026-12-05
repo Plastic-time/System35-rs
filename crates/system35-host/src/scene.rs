@@ -210,13 +210,19 @@ impl Scene {
                         self.surface.copy(copy.source, copy.x, copy.y, None)?;
                     }
                     if !self.frozen {
-                        let frame = self.frame()?;
+                        let mut regions = [Rect::default(); 2];
+                        let mut count = 0;
                         for copy in step.copies.into_iter().flatten() {
-                            host.present_region(
-                                &frame,
-                                Rect::new(copy.x, copy.y, copy.source.width, copy.source.height),
-                            )?;
+                            regions[count] =
+                                Rect::new(copy.x, copy.y, copy.source.width, copy.source.height);
+                            count += 1;
                         }
+                        host.present_regions(
+                            &self.surface,
+                            &self.displayed,
+                            self.viewport,
+                            &regions[..count],
+                        )?;
                     }
                     if !step.final_copy {
                         let deadline = start.wrapping_add(step.wait_until_ms);
