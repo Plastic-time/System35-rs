@@ -52,7 +52,7 @@ fn image() -> IndexedImage {
 
 #[test]
 fn successful_g_reports_its_image_id_but_zero_and_missing_links_do_not() {
-    let mut scene = Scene::new().unwrap();
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
     assert_eq!(
         scene
             .command(op(b"G\0"), &[7], |_| Ok(Some(image())))
