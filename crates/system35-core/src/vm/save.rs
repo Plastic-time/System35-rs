@@ -121,3 +121,56 @@ impl Save {
         Ok(length != 0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::memory::Alias;
+
+    #[test]
+    fn array_transfers_keep_native_byte_units_and_partial_words() {
+        let mut live = Memory::new().unwrap();
+        live.allocate(1, 4).unwrap();
+        live.arrays[1][..4].copy_from_slice(&[0x1122, 0x3344, 0x5566, 0x7788]);
+        live.aliases[2] = Some(Alias {
+            base: 1,
+            offset: 1,
+            array: 1,
+        });
+        let mut saved = Save {
+            slot: 0,
+            memory: live.snapshot().unwrap(),
+            modified: timestamp(0),
+        };
+        live.arrays[1].fill(0xaabb);
+        saved.transfer(&mut live, 2, 3, false).unwrap();
+        assert_eq!(&live.arrays[1][..4], &[0xaabb, 0x4411, 0xaa33, 0xaabb]);
+        live.arrays[1][1] = 0x99ee;
+        saved.transfer(&mut live, 2, 1, true).unwrap();
+        assert_eq!(&saved.memory.arrays[1][..2], &[0xee22, 0x3344]);
+        assert!(matches!(
+            saved.transfer(&mut live, 2, 20, true),
+            Err(ErrorKind::Bounds("save word span"))
+        ));
+    }
+
+    #[test]
+    fn absent_saved_arrays_leave_live_words_untouched() {
+        let mut live = Memory::new().unwrap();
+        let mut saved = Save {
+            slot: 0,
+            memory: live.snapshot().unwrap(),
+            modified: timestamp(0),
+        };
+        live.allocate(1, 4).unwrap();
+        live.arrays[1].fill(123);
+        live.aliases[2] = Some(Alias {
+            base: 1,
+            offset: 0,
+            array: 1,
+        });
+        assert!(!saved.transfer(&mut live, 2, 2, false).unwrap());
+        assert!(!saved.transfer(&mut live, 2, 2, true).unwrap());
+        assert_eq!(live.arrays[1], [123; 6]);
+    }
+}
