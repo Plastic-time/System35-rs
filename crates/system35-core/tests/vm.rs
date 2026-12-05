@@ -179,9 +179,8 @@ fn labels_split_messages_without_splitting_a_runtime_message() {
         Page::decode(&bytes)
             .unwrap()
             .instructions
-            .at_offset(33)
-            .unwrap()
-            .is_none()
+            .iter()
+            .all(|model| model.unwrap().offset != 33)
     );
     let mut vm = Vm::new(20).unwrap();
     let messages = execute(&mut vm, &[bytes], &mut Clock::default()).unwrap();

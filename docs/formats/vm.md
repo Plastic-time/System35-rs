@@ -66,6 +66,9 @@ Static and executable pages share the literal-message scanner, including
 two-byte character handling and unterminated-message errors. Static
 decoding can stop at marked data regions and split at code labels;
 execution scans the reached run without those static splits.
+`ExecutablePage::data` provides bounded scenario-data reads for execution.
+The static `Page` exposes its editable instruction collection through
+`get`, `iter` and `edit`; it has no execution-data or offset-lookup API.
 
 Boundary tests cover all 15 native choice targets, the 49-byte string
 payload plus NUL, an exactly full 8192-byte mixed word/call stack, inclusive

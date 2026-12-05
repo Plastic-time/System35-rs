@@ -425,11 +425,6 @@ fn read_message<'a>(
 }
 
 impl<'a> Page<'a> {
-    /// Read a bounded body span for commands that address scenario data.
-    pub fn data(&self, offset: u32, length: usize) -> Result<&'a [u8], Error> {
-        body_data(&self.header, self.instructions.source, offset, length)
-    }
-
     pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
         let header = Header::decode(bytes)?;
         let mut c = Cursor {

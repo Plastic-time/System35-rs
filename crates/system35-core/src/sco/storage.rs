@@ -75,15 +75,6 @@ impl<'a> Instructions<'a> {
             .transpose()
     }
 
-    /// Look up an instruction boundary without scanning or retaining its model.
-    pub fn at_offset(&self, offset: u32) -> Result<Option<InstructionModel<'a>>, Error> {
-        self.records
-            .binary_search_by_key(&offset, |record| record.offset)
-            .ok()
-            .map(|index| self.materialize(index, self.records[index]))
-            .transpose()
-    }
-
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Result<InstructionModel<'a>, Error>> + '_ {
         self.records
             .iter()
