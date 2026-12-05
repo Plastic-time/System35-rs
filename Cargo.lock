@@ -217,6 +217,7 @@ name = "system35-host"
 version = "0.1.0"
 dependencies = [
  "png",
+ "sha2",
  "system35-core",
  "windows-sys",
 ]
