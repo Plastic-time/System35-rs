@@ -1,6 +1,7 @@
 //! Window presentation and local input for the System 3.5 VM.
 
 use std::fmt;
+pub use system35_host::live::Pump;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -61,7 +62,7 @@ mod unsupported {
             Err(Error::WindowsOnly)
         }
 
-        pub fn pump(&self) -> Result<bool, Error> {
+        pub fn pump(&self) -> Result<super::Pump, Error> {
             Err(Error::WindowsOnly)
         }
 

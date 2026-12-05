@@ -20,6 +20,24 @@ fn test_desktop_names_reject_the_input_desktop_without_a_project_prefix() {
     }
 }
 
+#[test]
+fn window_reports_wparam_sixteen_only_for_removed_messages() {
+    on_hidden_desktop(|| {
+        let window = Window::new().unwrap();
+        window.pump().unwrap();
+        for message in [WM_KEYDOWN, WM_CHAR, WM_MOUSEMOVE] {
+            // SAFETY: the HWND belongs to this live Window on this GUI thread;
+            // these messages have integral parameters and retain no pointers.
+            unsafe { assert_ne!(PostMessageW(window.handle().unwrap(), message, 16, 0), 0) };
+            let events = window.pump().unwrap();
+            assert!(events.open && events.wait_exit);
+            assert!(!window.pump().unwrap().wait_exit);
+        }
+        send(&window, WM_CHAR, 16, (0, 0));
+        assert!(!window.pump().unwrap().wait_exit);
+    });
+}
+
 fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
     if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP: window tests require an isolated desktop (SYSTEM35_TEST_DESKTOP)");
@@ -179,9 +197,9 @@ fn window_geometry_title_close_and_thread_reuse() {
             );
             window.set_title_bytes(&[b'x'; 242]).unwrap();
             assert_eq!(title(&window).len(), 255);
-            assert!(window.pump().unwrap());
+            assert!(window.pump().unwrap().open);
             unsafe { assert_ne!(PostMessageW(handle, WM_CLOSE, 0, 0), 0) };
-            assert!(!window.pump().unwrap());
+            assert!(!window.pump().unwrap().open);
             assert!(!window.active());
             assert_eq!(testing::window_handle(&window), 0);
             assert_eq!(window.present(&frame(64, 40)), Err(Error::Closed));
@@ -223,7 +241,7 @@ fn window_pixels_palette_repaint_and_resize() {
             ReleaseDC(handle, dc);
             assert_ne!(InvalidateRect(handle, null(), 0), 0);
         }
-        assert!(window.pump().unwrap());
+        assert!(window.pump().unwrap().open);
         assert_eq!(pixel(&window, 0, 0), [49, 91, 137]);
         resize(&window, (203, 173));
         window.present(&image).unwrap();
@@ -299,7 +317,7 @@ fn window_pointer_capture_and_focus() {
             let point = 66 | 63 << 16;
             assert_ne!(PostMessageW(handle, WM_MOUSEMOVE, 0, point), 0);
         }
-        assert!(window.pump().unwrap());
+        assert!(window.pump().unwrap().open);
         assert_eq!(window.pointer_sample(), Some([33, 21, 0]));
         unsafe {
             assert_ne!(
@@ -307,7 +325,7 @@ fn window_pointer_capture_and_focus() {
                 0
             );
         }
-        assert!(window.pump().unwrap());
+        assert!(window.pump().unwrap().open);
         assert_eq!(window.pointer_sample(), Some([33, 21, 16]));
     });
 }

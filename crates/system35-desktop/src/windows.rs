@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use super::Error;
+use super::{Error, Pump};
 
 const STYLE: u32 = WS_OVERLAPPEDWINDOW;
 const CLASS_STYLE: u32 = CS_HREDRAW | CS_VREDRAW | CS_BYTEALIGNWINDOW;
@@ -129,7 +129,7 @@ fn input_desktop_name() -> Result<String, Error> {
         let mut needed = 0;
         let success = GetUserObjectInformationW(
             desktop,
-            UOI_NAME as i32,
+            UOI_NAME,
             name.as_mut_ptr().cast(),
             512,
             &mut needed,
@@ -416,10 +416,12 @@ impl Window {
     }
 
     /// Drains this GUI thread's messages. False means this window was closed.
-    pub fn pump(&self) -> Result<bool, Error> {
+    pub fn pump(&self) -> Result<Pump, Error> {
         let mut message = MSG::default();
+        let mut wait_exit = false;
         unsafe {
             while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                wait_exit |= message.wParam == 16;
                 if message.message == WM_QUIT {
                     if let Ok(handle) = self.handle() {
                         DestroyWindow(handle);
@@ -431,7 +433,10 @@ impl Window {
             }
         }
         self.failure()?;
-        Ok(!self.events.handle.get().is_null())
+        Ok(Pump {
+            open: !self.events.handle.get().is_null(),
+            wait_exit,
+        })
     }
 
     /// Returns logical client coordinates and the native left/right bits.

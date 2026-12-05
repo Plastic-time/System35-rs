@@ -140,6 +140,14 @@ ends the wait. With input break disabled, the complete duration elapses
 and the accumulated result is still returned to v0. A zero-length wait
 does not sample input. Arrow keys, Escape and Tab are not Y3 inputs.
 
+**Observed:** after dispatching a peeked message, `0x424598..0x42459B`
+compares its `wParam` with 16. Equality ends Y3 before sampling input,
+returning the mask accumulated so far, independently of input-break mode.
+This includes Shift key-down, character U+0010 and middle-button movement.
+It is a message-parameter test, not a test for a particular message kind.
+The input helper `0x422950` used by A and interruptible effects does not
+share this test.
+
 **Observed:** delayed text uses `0x424343`. `ZW` sets the drawing mode
 through `0x4242C8`; only values greater than one can select per-glyph
 drawing. A nonzero millisecond delay at `0x44A1E0` is also required.

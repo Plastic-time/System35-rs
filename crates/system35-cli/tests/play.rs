@@ -69,10 +69,10 @@ fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
     let destination = directory.join("never.png");
     let output = play(
-        &directory,
+        directory,
         &[
             "--at",
             "message:1",

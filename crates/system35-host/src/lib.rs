@@ -2,6 +2,7 @@
 
 pub mod font;
 pub mod input;
+pub mod live;
 pub mod runtime;
 mod scene;
 mod surface;

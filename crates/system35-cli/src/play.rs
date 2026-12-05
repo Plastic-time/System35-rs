@@ -13,7 +13,7 @@ use system35_core::vm::{
 };
 use system35_desktop::Window;
 use system35_host::input::{KeyRepeat, MenuInput, project_menu};
-use system35_host::timing::{self, AnimationHost};
+use system35_host::timing::AnimationHost;
 use system35_host::{Error, Frame, Rect, Scene};
 
 use crate::{
@@ -52,49 +52,34 @@ impl Clock {
     }
 }
 
+struct Input<'a> {
+    window: &'a mut Window,
+    clock: &'a Clock,
+}
+impl system35_host::live::Window for Input<'_> {
+    fn ticks(&self) -> u32 {
+        self.clock.ticks()
+    }
+    fn pump(&mut self) -> std::result::Result<system35_host::live::Pump, Error> {
+        self.window.pump().map_err(platform)
+    }
+    fn active(&self) -> bool {
+        self.window.active()
+    }
+    fn key(&self, mode: u16) -> u16 {
+        self.window.key(mode)
+    }
+    fn idle(&mut self) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
 fn poll_key(
     window: &mut Window,
     clock: &Clock,
     state: &mut KeyRepeat,
     repeat: bool,
 ) -> std::result::Result<u16, Error> {
-    let pump = |window: &mut Window| {
-        if window.pump().map_err(platform)? {
-            Ok(())
-        } else {
-            Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "window closed",
-            )))
-        }
-    };
-    if let Some(deadline) = state.before_poll(repeat, clock.ticks()) {
-        while clock.ticks() < deadline {
-            pump(window)?;
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-    pump(window)?;
-    let mut mask = window.key(1);
-    if mask == 16 {
-        loop {
-            pump(window)?;
-            let pressed = window.key(6) & 48;
-            if pressed == 48 {
-                mask = 48;
-                break;
-            }
-            if pressed != 16 {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-    if !window.active() {
-        mask = 0;
-    }
-    state.sampled(mask);
-    Ok(mask)
+    system35_host::live::poll_key(&mut Input { window, clock }, state, repeat)
 }
 
 /// All presentation and waits stay on the thread which owns the HWND.
@@ -107,37 +92,16 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    fn pump(&mut self) -> std::result::Result<(), Error> {
-        if self.window.pump().map_err(platform)? {
-            Ok(())
-        } else {
-            Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "window closed",
-            )))
-        }
-    }
-
     fn until(&mut self, deadline: u32, interrupt: bool) -> std::result::Result<u16, Error> {
-        // The original compares absolute unsigned GetTickCount deadlines.
-        // Keep its early completion when the deadline wraps.
-        if interrupt {
-            let input = self.input()?;
-            if input != 0 {
-                return Ok(input);
-            }
-        }
-        while self.ticks() < deadline {
-            self.pump()?;
-            if interrupt {
-                let input = self.input()?;
-                if input != 0 {
-                    return Ok(input);
-                }
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        Ok(0)
+        system35_host::live::until(
+            &mut Input {
+                window: self.window,
+                clock: self.clock,
+            },
+            self.keys,
+            deadline,
+            interrupt,
+        )
     }
 }
 
@@ -226,7 +190,11 @@ impl PlayHost {
     }
 
     fn pump(&mut self) -> std::result::Result<bool, ErrorKind> {
-        let result = self.window.pump().map_err(platform);
+        let result = self
+            .window
+            .pump()
+            .map(|events| events.open)
+            .map_err(platform);
         self.effect(result)
     }
 
@@ -407,7 +375,6 @@ impl Host for PlayHost {
             self.break_wait = frames == 10001;
             return Ok(0);
         }
-        let deadline = self.clock.ticks().wrapping_add(timing::wait_ms(frames));
         if self.trace {
             eprintln!(
                 "wait start {} 0x{:x} Y3 {frames} ticks={}",
@@ -416,20 +383,15 @@ impl Host for PlayHost {
                 self.clock.ticks()
             );
         }
-        let mut input = 0;
-        while self.clock.ticks() < deadline {
-            if !self.pump()? {
-                return Err(ErrorKind::HostUnavailable("window closed"));
-            }
-            let keys = self.window.key(3);
-            // Y3 samples captured buttons even when the pointer left the client.
-            let mouse = self.window.key(2);
-            input |= (keys | mouse) & 48;
-            if self.break_wait && input != 0 {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
+        let result = system35_host::live::y3(
+            &mut Input {
+                window: &mut self.window,
+                clock: &self.clock,
+            },
+            frames,
+            self.break_wait,
+        );
+        let input = self.effect(result)?;
         if self.trace {
             eprintln!(
                 "wait end {} 0x{:x} Y3 {input} ticks={}",
@@ -501,14 +463,15 @@ impl Host for PlayHost {
                 self.location.page, self.location.offset
             );
         }
-        loop {
-            let result = poll_key(&mut self.window, &self.clock, &mut self.keys, mode == 0);
-            let keys = self.effect(result)?;
-            if keys != 0 {
-                return Ok(keys);
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
+        let result = system35_host::live::wait_key(
+            &mut Input {
+                window: &mut self.window,
+                clock: &self.clock,
+            },
+            &mut self.keys,
+            mode,
+        );
+        self.effect(result)
     }
     fn live_input(&self) -> bool {
         true
