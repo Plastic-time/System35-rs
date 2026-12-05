@@ -946,7 +946,7 @@ impl Vm {
                         .viewport(values[0], values[1], values[2], values[3]),
                     b"ZM" => self.text.font = values[0],
                     b"ZL" => self.text.line_spacing = values[0],
-                    b"ZG" => self.image_counter = (values[0] != u16::MAX).then_some(values[0]),
+                    b"ZG" => self.image_counter = Some(values[0]),
                     _ => {}
                 }
                 host.command(opcode, &values[..count], text);
@@ -993,5 +993,71 @@ fn target(operands: &[Operand<'_>], index: usize) -> Result<u32, ErrorKind> {
     match operands.get(index) {
         Some(Operand::Target(target)) => Ok(*target),
         _ => Err(ErrorKind::Operand),
+    }
+}
+
+#[cfg(test)]
+mod image_binding_tests {
+    use super::*;
+    #[test]
+    fn zg_retains_the_full_word_and_reports_bounds_on_a_later_successful_load() {
+        struct Images;
+        impl Host for Images {
+            fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+            fn ticks(&self) -> u32 {
+                0
+            }
+            fn advance(&mut self, _: u32) {}
+            fn random(&mut self, _: u16) -> u16 {
+                1
+            }
+            fn graphics(
+                &mut self,
+                op: Opcode,
+                _: &[u16],
+                _: Option<&[u8]>,
+            ) -> Result<GraphicResult, ErrorKind> {
+                Ok(if op.bytes() == b"G\0" {
+                    GraphicResult::ImageLoaded(1)
+                } else {
+                    GraphicResult::Done
+                })
+            }
+        }
+        let body = b"ZG\x80\x7fG\0\x41\x7fZZ\0";
+        let mut bytes = b"S350".to_vec();
+        bytes.extend(32u32.to_le_bytes());
+        bytes.extend((32 + body.len() as u32).to_le_bytes());
+        bytes.resize(32, 0);
+        bytes.extend(body);
+        let page = ExecutablePage::decode(&bytes).unwrap();
+        let instruction = page.instruction(32, false, |_| Some(0)).unwrap();
+        let InstructionKind::Command { opcode, .. } = instruction.kind else {
+            panic!("ZG");
+        };
+        let mut vm = Vm::new(10).unwrap();
+        // The internal command boundary accepts the native word even when it
+        // cannot address the bounded host bank. It is not a disable sentinel.
+        vm.execute(
+            &page,
+            &mut Images,
+            opcode,
+            &[Operand::Variable(crate::sco::Variable {
+                index: u16::MAX,
+                wide: true,
+                high_bit: true,
+                suffix: None,
+            })],
+        )
+        .unwrap();
+        let InstructionKind::Command { opcode, .. } =
+            page.instruction(36, false, |_| Some(0)).unwrap().kind
+        else {
+            panic!("G");
+        };
+        assert_eq!(
+            vm.graphic(&mut Images, opcode, &[1], None),
+            Err(ErrorKind::Bounds("image counter reference"))
+        );
     }
 }
