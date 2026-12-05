@@ -580,6 +580,20 @@ fn raw_mode_fallbacks_follow_the_native_consumption_rules() {
 }
 
 #[test]
+fn opcodes_decoded_through_a_native_default_branch_are_marked() {
+    let page = roundtrip(b"ZT\x06\x41\x7fRJ\xff\x40\x7f\x41\x7f");
+    let marks: Vec<bool> = page
+        .instructions
+        .iter()
+        .map(|instruction| match instruction.unwrap().kind {
+            InstructionKind::Command { opcode, .. } => opcode.is_native_default(),
+            _ => panic!("expected command"),
+        })
+        .collect();
+    assert_eq!(marks, [true, false, true]);
+}
+
+#[test]
 fn effect_diagnostic_indices_consume_only_the_native_operands() {
     for opcode in [b"EE", b"EG"] {
         let mut body = opcode.to_vec();

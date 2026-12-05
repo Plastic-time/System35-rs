@@ -120,6 +120,12 @@ impl Opcode {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.length)]
     }
+
+    /// True when no listed signature matches and the operands follow the
+    /// native handler's default branch for this command family.
+    pub fn is_native_default(&self) -> bool {
+        !OPCODE_SPECS.iter().any(|spec| spec.bytes == self.bytes())
+    }
 }
 
 impl fmt::Display for Opcode {

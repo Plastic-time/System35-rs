@@ -201,6 +201,10 @@ including its default branch. This rule keeps the same byte boundaries
 across all families. Unknown top-level opcodes remain typed errors. No
 later runtime is used to fill gaps. Decoding a diagnostic branch does not
 implement its diagnostic or promise that the original can execute it safely.
+`Opcode::is_native_default` reports these commands, and `sco disasm` marks
+them `native-default`, so a corrupt selector that happens to land in a
+default branch stays visible. No command in JP-CD or JP-update takes a
+default branch.
 
 The following complete default-path inventory supplements the fixed branches
 below. **Observed:** the addresses identify selector/default paths and

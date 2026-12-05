@@ -157,6 +157,9 @@ pub fn disassemble(
                         Operand::String(bytes) => decoded(bytes, encoding, out)?,
                     }
                 }
+                if opcode.is_native_default() {
+                    out.write_all(b" native-default")?;
+                }
             }
             InstructionKind::Message { bytes, choice } => {
                 out.write_all(if *choice { b"CHOICE\t" } else { b"MESSAGE\t" })?;

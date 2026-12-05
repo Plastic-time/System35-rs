@@ -89,6 +89,17 @@ fn text_reads_multiple_volumes_in_link_order_and_emits_page_offset_kind_and_raw(
 }
 
 #[test]
+fn disassembly_marks_commands_decoded_through_a_native_default_branch() {
+    let temp = Fixture::new();
+    let path = temp.archive('A', 0, b"ZT\x06\x41\x7fR", &[b"first.SCO"], &[(1, 1)]);
+    let text = success(cli("disasm").arg(&path).output().unwrap());
+    let lines: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("native-default"), "{text}");
+    assert!(!lines[1].contains("native-default"), "{text}");
+}
+
+#[test]
 fn disassembly_selects_names_and_links_and_displays_unread_zz0_bytes() {
     let temp = Fixture::new();
     let path = temp.archive(
