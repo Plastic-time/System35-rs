@@ -4,6 +4,22 @@ use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar, WideCharToM
 use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources};
 use windows_sys::Win32::UI::Input::Ime::ImmGetContext;
 
+#[test]
+fn test_desktop_names_reject_the_input_desktop_without_a_project_prefix() {
+    assert!(valid_test_desktop("isolated-tests-2", "Default"));
+    assert!(valid_test_desktop("engine_test", "Interactive"));
+    for name in [
+        "",
+        "Default",
+        "DEFAULT",
+        "Interactive",
+        "interactive",
+        "bad/name",
+    ] {
+        assert!(!valid_test_desktop(name, "Interactive"));
+    }
+}
+
 fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
     if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP: window tests require an isolated desktop (SYSTEM35_TEST_DESKTOP)");

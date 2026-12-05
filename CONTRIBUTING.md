@@ -16,7 +16,8 @@ code. The real-game regression tests read local copies of the games and are
 skipped unless `SYSTEM35_SAMPLES` is set.
 
 Windows window tests require an existing isolated desktop named by
-`SYSTEM35_TEST_DESKTOP`. Without it, these cases print an explicit skip message
+`SYSTEM35_TEST_DESKTOP`. CLI window tests also need `--features testing`.
+Ordinary builds ignore the variable. Without it, these cases print an explicit skip message
 and create no window. An invalid configured desktop fails. The bitmap
 resource regression uses `SYSTEM35_RUNTIME` for the matching original
 runtime file. It also prints a skip message when that file is not supplied.

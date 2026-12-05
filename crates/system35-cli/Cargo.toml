@@ -10,6 +10,7 @@ publish.workspace = true
 [features]
 default = ["desktop"]
 desktop = ["dep:system35-desktop"]
+testing = ["desktop", "system35-desktop/testing"]
 
 [lints]
 workspace = true

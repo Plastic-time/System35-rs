@@ -1,16 +1,22 @@
 use std::cell::{Cell, OnceCell, RefCell};
+#[cfg(any(test, feature = "testing"))]
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+#[cfg(any(test, feature = "testing"))]
 use std::sync::OnceLock;
 
 use system35_host::{Frame, MAX_PIXELS, MAX_SIDE};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::StationsAndDesktops::{OpenDesktopW, SetThreadDesktop};
+#[cfg(any(test, feature = "testing"))]
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetUserObjectInformationW, OpenDesktopW, OpenInputDesktop, SetThreadDesktop,
+    UOI_NAME,
+};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContext, ImmDisableIME};
@@ -60,15 +66,11 @@ fn prepare_thread() -> Result<(), Error> {
     }
     READY.with(|ready| {
         *ready.get_or_init(|| {
+            #[cfg(any(test, feature = "testing"))]
             if let Some(name) = std::env::var_os("SYSTEM35_TEST_DESKTOP") {
                 let name = name.to_str().ok_or(Error::TestDesktop)?;
-                if name.is_empty()
-                    || name.eq_ignore_ascii_case("Default")
-                    || name.len() > 96
-                    || !name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                {
+                let input = input_desktop_name()?;
+                if !valid_test_desktop(name, &input) {
                     return Err(Error::TestDesktop);
                 }
                 // Keep one shared handle alive. Closing the desktop currently
@@ -101,6 +103,48 @@ fn prepare_thread() -> Result<(), Error> {
             Ok(())
         })
     })
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn valid_test_desktop(name: &str, input: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && !name.eq_ignore_ascii_case("Default")
+        && !name.eq_ignore_ascii_case(input)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn input_desktop_name() -> Result<String, Error> {
+    // SAFETY: the handle is opened for this query and closed on every path;
+    // the writable UTF-16 array and its byte capacity match the API arguments.
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, 1);
+        if desktop.is_null() {
+            return Err(last_error("OpenInputDesktop"));
+        }
+        let mut name = [0u16; 256];
+        let mut needed = 0;
+        let success = GetUserObjectInformationW(
+            desktop,
+            UOI_NAME as i32,
+            name.as_mut_ptr().cast(),
+            512,
+            &mut needed,
+        );
+        let result = if success == 0 {
+            Err(last_error("GetUserObjectInformationW"))
+        } else {
+            name.iter()
+                .position(|&value| value == 0)
+                .ok_or(Error::TestDesktop)
+                .and_then(|end| String::from_utf16(&name[..end]).map_err(|_| Error::TestDesktop))
+        };
+        CloseDesktop(desktop);
+        result
+    }
 }
 
 struct Buffer {

@@ -148,12 +148,15 @@ take the cancellation branch in this function.
 
 ## Platform boundaries
 
-**Derived:** `SYSTEM35_TEST_DESKTOP` selects an already existing desktop.
+**Derived:** test builds (`cfg(test)` or the `testing` feature) use
+`SYSTEM35_TEST_DESKTOP` to select an already existing non-input desktop.
+Ordinary builds ignore this variable. The input desktop and `Default`
+are rejected; no project-specific name prefix is required.
 Construction opens one shared handle and each GUI thread attaches once,
 before creating a window. It never creates a desktop or changes the
 visible desktop. Window tests run serially on dedicated, joined GUI
-threads. Runs that set the variable execute every window
-case. Without the variable, including in public CI, each window case
+threads. Isolated test runs set the variable and execute every window case.
+CLI window tests additionally require `--features testing`. Without the variable, including in public CI, each window case
 prints `SKIP` and returns before creating a window. A configured desktop
 that is invalid or unavailable remains a test failure. Ordinary play uses the
 calling thread's desktop when the variable is absent. IME is disabled

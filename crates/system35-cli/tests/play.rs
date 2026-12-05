@@ -45,7 +45,7 @@ mod support;
 fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
+    if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
         eprintln!("SKIP play window: isolated test desktop is not set");
         return;
     }
