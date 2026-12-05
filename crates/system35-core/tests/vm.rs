@@ -1,5 +1,5 @@
 use system35_core::sco::{
-    BinaryOp, Expression, IntegerEncoding, Opcode, Page, Token, VariableEncoding,
+    BinaryOp, ExecutablePage, Expression, IntegerEncoding, Opcode, Page, Token, VariableEncoding,
 };
 use system35_core::vm::{ErrorKind, Event, Host, Vm};
 
@@ -35,13 +35,15 @@ fn execute(
 ) -> Result<Vec<Vec<u8>>, system35_core::vm::Error> {
     let decoded: Vec<_> = pages
         .iter()
-        .map(|bytes| Page::decode(bytes).unwrap())
+        .map(|bytes| ExecutablePage::decode(bytes).unwrap())
         .collect();
     let mut messages = Vec::new();
     loop {
         match vm.step(&decoded[vm.page() as usize], host)? {
             Event::Continue => {}
             Event::Message { bytes, .. } => messages.push(bytes),
+            Event::Draw(_) => {}
+            Event::Choice { .. } => panic!("unanswered choice in fixture"),
             Event::Halt => return Ok(messages),
         }
     }
@@ -168,8 +170,14 @@ fn labels_split_messages_without_splitting_a_runtime_message() {
     // A label at the second character splits the static representation.
     let body = b"\x82\xa0\x82\xa2ZZ\0\x40\x7f@\x22\0\0\0";
     let bytes = page(0, body);
-    let decoded = Page::decode(&bytes).unwrap();
-    assert!(decoded.instructions.at_offset(33).unwrap().is_none());
+    assert!(
+        Page::decode(&bytes)
+            .unwrap()
+            .instructions
+            .at_offset(33)
+            .unwrap()
+            .is_none()
+    );
     let mut vm = Vm::new(20).unwrap();
     let messages = execute(&mut vm, &[bytes], &mut Clock::default()).unwrap();
     assert_eq!(messages, [b"\x82\xa0\x82\xa2"]);
@@ -178,13 +186,13 @@ fn labels_split_messages_without_splitting_a_runtime_message() {
 #[test]
 fn hang_guard_resets_on_each_message_and_blocks_a_silent_loop() {
     let bytes = page(0, b"\x82\xa0@\x20\0\0\0");
-    let decoded = Page::decode(&bytes).unwrap();
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
     let mut vm = Vm::new(2).unwrap();
     for _ in 0..20 {
         vm.step(&decoded, &mut Clock::default()).unwrap();
     }
     let bytes = page(0, b"@\x20\0\0\0");
-    let decoded = Page::decode(&bytes).unwrap();
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
     let mut vm = Vm::new(2).unwrap();
     for _ in 0..2 {
         vm.step(&decoded, &mut Clock::default()).unwrap();
@@ -208,19 +216,25 @@ fn unsupported_commands_wrong_pages_and_return_markers_are_typed_errors() {
     let mut vm = Vm::new(20).unwrap();
     let bytes = page(1, b"R");
     assert_eq!(
-        vm.step(&Page::decode(&bytes).unwrap(), &mut Clock::default())
-            .unwrap_err()
-            .kind,
+        vm.step(
+            &ExecutablePage::decode(&bytes).unwrap(),
+            &mut Clock::default()
+        )
+        .unwrap_err()
+        .kind,
         ErrorKind::WrongPage(1)
     );
-    let bytes = page(0, b"X\x41\x7fR");
+    let bytes = page(0, b"U\xffR");
     let error = vm
-        .step(&Page::decode(&bytes).unwrap(), &mut Clock::default())
+        .step(
+            &ExecutablePage::decode(&bytes).unwrap(),
+            &mut Clock::default(),
+        )
         .unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("VM page 0 at 0x00000020: unimplemented command X")
+            .contains("VM page 0 at 0x00000020: unimplemented command U\\xff")
     );
     let mut vm = Vm::new(20).unwrap();
     let error = execute(&mut vm, &[page(0, b"%\x40\x7f")], &mut Clock::default()).unwrap_err();
@@ -240,4 +254,238 @@ fn recursive_calls_are_bounded_by_native_stack_bytes() {
     let mut vm = Vm::new(2000).unwrap();
     let error = execute(&mut vm, &[page(0, b"\\\x20\0\0\0")], &mut Clock::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Stack("overflow"));
+}
+
+#[test]
+fn literal_h_and_x_share_one_buffer_until_the_next_non_text_command() {
+    let body = b"MS\x41\x7f\x82\xa2:\x82\xa0H\x02\x4c\x7fX\x41\x7fRZZ\0";
+    let mut vm = Vm::new(30).unwrap();
+    let messages = execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(messages, [b"\x82\xa0\x82\x50\x82\x51\x82\xa2"]);
+    assert_eq!(vm.coverage().messages, 1);
+    assert_eq!(vm.coverage().instructions, 6);
+}
+
+#[test]
+fn numeric_text_pads_and_keeps_the_rightmost_digits_at_the_requested_width() {
+    let mut vm = Vm::new(30).unwrap();
+    let body = b"H\x03\x41\x7fRH\x01\x4c\x7fRH\0\x40\x7fZZ\0";
+    let messages = execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(
+        messages,
+        [
+            b"\x81\x40\x81\x40\x82\x50".as_slice(),
+            b"\x82\x51",
+            b"\x82\x4f"
+        ]
+    );
+}
+
+#[test]
+fn offscreen_text_is_a_draw_event_and_does_not_reset_the_guard() {
+    let bytes = page(0, b"T\x02\x80\x7f\x40\x7f\x82\xa0@\x28\0\0\0");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(5).unwrap();
+    let mut host = Clock::default();
+    let mut draws = 0;
+    loop {
+        match vm.step(&decoded, &mut host) {
+            Ok(Event::Draw(draw)) => {
+                draws += 1;
+                assert_eq!(draw.x, 640);
+                assert_eq!(draw.bytes, b"\x82\xa0");
+            }
+            Ok(Event::Continue) => {}
+            Err(error) => {
+                assert_eq!(error.kind, ErrorKind::StepLimit(5));
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(draws > 0);
+    assert_eq!(vm.coverage().messages, 0);
+}
+
+#[test]
+fn choice_text_and_open_state_survive_page_changes() {
+    let pages = [
+        page(0, b"$\x21\0\0\0%\x41\x7f"),
+        page(1, b"\x82\xa0$&\x42\x7f"),
+        page(2, b"]\x82\xa2ZZ\0"),
+    ];
+    let decoded: Vec<_> = pages
+        .iter()
+        .map(|b| ExecutablePage::decode(b).unwrap())
+        .collect();
+    let mut vm = Vm::new(30).unwrap();
+    let mut host = Clock::default();
+    loop {
+        if matches!(
+            vm.step(&decoded[vm.page() as usize], &mut host).unwrap(),
+            Event::Choice { .. }
+        ) {
+            break;
+        }
+    }
+    assert_eq!(vm.options()[0].bytes, b"\x82\xa0");
+    let count = vm.coverage().instructions;
+    assert!(matches!(
+        vm.step(&decoded[2], &mut host).unwrap(),
+        Event::Choice { .. }
+    ));
+    assert_eq!(vm.coverage().instructions, count);
+    assert!(matches!(
+        vm.choose(0).unwrap_err().kind,
+        ErrorKind::Choice(0)
+    ));
+    assert!(matches!(
+        vm.choose(2).unwrap_err().kind,
+        ErrorKind::Choice(2)
+    ));
+    vm.choose(1).unwrap();
+    let messages = execute(&mut vm, &pages, &mut host).unwrap();
+    assert_eq!(messages, [b"\x82\xa2"]);
+    assert_eq!(vm.coverage().choices, 1);
+}
+
+#[test]
+fn an_empty_choice_label_is_valid_and_an_empty_menu_does_not_wait() {
+    let bytes = page(0, b"]$\x28\0\0\0$]ZZ\0");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(20).unwrap();
+    let mut host = Clock::default();
+    assert_eq!(vm.step(&decoded, &mut host).unwrap(), Event::Continue);
+    while !matches!(vm.step(&decoded, &mut host).unwrap(), Event::Choice { .. }) {}
+    assert!(vm.options()[0].bytes.is_empty());
+    assert_eq!(vm.coverage().messages, 0);
+    vm.choose(1).unwrap();
+    assert_eq!(vm.step(&decoded, &mut host).unwrap(), Event::Halt);
+}
+
+#[test]
+fn fresh_save_queries_leave_lp_destination_and_zero_lt_and_qt_spans() {
+    let mut body = Vec::new();
+    for index in 1..=16 {
+        body.extend([b'!', 0x80 + index, 0x49, 0x7f]);
+    }
+    body.extend(b"LP\x41\x7f\x81\x7f\x44\x7fLT\x41\x7f\x82\x7fQT\x41\x7f\x88\x7fZZ\0");
+    let mut vm = Vm::new(20).unwrap();
+    execute(&mut vm, &[page(0, &body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(0).unwrap(), 255);
+    assert_eq!(vm.variable(1).unwrap(), 9);
+    for index in 2..14 {
+        assert_eq!(vm.variable(index).unwrap(), 0);
+    }
+    assert_eq!(vm.variable(14).unwrap(), 9);
+    assert_eq!(
+        vm.coverage()
+            .commands
+            .iter()
+            .filter(|c| c.stubbed == 1)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn nb_uses_memmove_for_overlapping_contiguous_spans() {
+    let body = b"!\x8a\x41\x7f!\x8b\x42\x7f!\x8c\x43\x7fNB\x8b\x7f\x8a\x7f\x43\x7fZZ\0";
+    let mut vm = Vm::new(20).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(
+        (10..14)
+            .map(|i| vm.variable(i).unwrap())
+            .collect::<Vec<_>>(),
+        [1, 1, 2, 3]
+    );
+}
+
+#[test]
+fn saved_word_blocks_restore_in_parts_to_the_requested_destination() {
+    let body = b"!\x8a\x41\x7f!\x8b\x42\x7f!\x8c\x43\x7fUS\x8a\x7f\x43\x7f\
+        UG\x94\x7f\x42\x7fUG\x9e\x7f\x41\x7fZZ\0";
+    let mut vm = Vm::new(30).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(20).unwrap(), 2);
+    assert_eq!(vm.variable(21).unwrap(), 3);
+    assert_eq!(vm.variable(30).unwrap(), 1);
+    assert_eq!(
+        vm.coverage()
+            .commands
+            .iter()
+            .find(|c| c.opcode.bytes() == b"UG")
+            .unwrap()
+            .stubbed,
+        0
+    );
+}
+
+#[test]
+fn saved_words_share_the_native_stack_limit_and_markers_with_calls() {
+    let mut vm = Vm::new(20).unwrap();
+    let error = execute(
+        &mut vm,
+        &[page(0, b"US\x80\x7f\x10\0\x7fZZ\0")],
+        &mut Clock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Stack("overflow"));
+    let mut vm = Vm::new(20).unwrap();
+    let error = execute(
+        &mut vm,
+        &[page(0, b"US\x80\x7f\x41\x7f%\x40\x7f")],
+        &mut Clock::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Stack(_)));
+}
+
+#[test]
+fn oversized_text_returns_a_bounded_error() {
+    let mut body = vec![0xa6; 256];
+    body.extend(b"ZZ\0");
+    let mut vm = Vm::new(20).unwrap();
+    let error = execute(&mut vm, &[page(0, &body)], &mut Clock::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Bounds("native message buffer"));
+}
+
+#[test]
+fn fast_text_retains_compact_conversion_after_zh() {
+    let mut vm = Vm::new(20).unwrap();
+    let bytes = page(0, b"ZH\x41\x7f\xa6ZZ\0");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = Clock::default();
+    loop {
+        match vm.step(&decoded, &mut host).unwrap() {
+            Event::Message { compact, .. } => {
+                assert!(compact);
+                break;
+            }
+            Event::Continue => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn date_query_clears_contiguous_array_words_without_touching_scalar_neighbors() {
+    let body = b"DC\x41\x7f\x4a\x7f\x41\x7fDS\x81\x7f\x82\x7f\x41\x7f\x41\x7f\
+        DF\x82\x7f\x48\x7f\x49\x7f!\x84\x45\x7fLT\x41\x7f\x82\x7f\
+        !\x83\x82\x7f!\x81\x46\x7fZZ\0";
+    let mut vm = Vm::new(30).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(0).unwrap(), 255);
+    assert_eq!(vm.variable(3).unwrap(), 0);
+    assert_eq!(vm.variable(2).unwrap(), 9);
+    assert_eq!(vm.variable(4).unwrap(), 5);
+}
+
+#[test]
+fn zero_word_restore_preserves_a_nonempty_block_and_discards_an_empty_marker() {
+    let body = b"US\x80\x7f\x40\x7fUG\x80\x7f\x40\x7f!\x8a\x41\x7f\
+        US\x8a\x7f\x41\x7fUG\x94\x7f\x40\x7fUG\x94\x7f\x41\x7fZZ\0";
+    let mut vm = Vm::new(30).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(20).unwrap(), 1);
 }

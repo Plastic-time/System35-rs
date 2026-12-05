@@ -16,8 +16,6 @@ path = "src/main.rs"
 
 [dependencies]
 encoding_rs = "0.8.44"
-system35-core = { path = "../system35-core" }
-
-[dev-dependencies]
 sha2 = "0.10.9"
+system35-core = { path = "../system35-core" }
 

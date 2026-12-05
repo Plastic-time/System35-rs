@@ -97,16 +97,16 @@ fn line_limit_stops_execution_and_the_display_code_page_is_a_caller_choice() {
 
 #[test]
 fn unsupported_commands_and_silent_loops_fail_with_locations_and_coverage() {
-    let fixture = Fixture::new(&[b"X\x41\x7fR"]);
+    let fixture = Fixture::new(&[b"U\xffR"]);
     let output = run(&fixture.0, &[]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("VM page 0 at 0x00000020: unimplemented command X"),
+        stderr.contains("VM page 0 at 0x00000020: unimplemented command U\\xff"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("coverage: X executed=1 stubbed=0 unimplemented=1"),
+        stderr.contains("coverage: U\\xff executed=1 stubbed=0 unimplemented=1"),
         "{stderr}"
     );
     let fixture = Fixture::new(&[b"@\x20\0\0\0"]);
@@ -124,13 +124,56 @@ fn unsupported_commands_and_silent_loops_fail_with_locations_and_coverage() {
 }
 
 #[test]
-fn real_jp_cd_startup_pins_the_first_literal_events_and_the_current_stop() {
+fn scripted_choices_print_labels_and_take_only_the_selected_target() {
+    let fixture =
+        Fixture::new(&[b"$\x31\0\0\0\x82\xa0$$\x36\0\0\0\x82\xa2$]\x82\xa4ZZ\0\x82\xa6ZZ\0"]);
+    let output = run(&fixture.0, &["--choices", "2", "--trace"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "[1] あ\n[2] い\nえ\n".as_bytes());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("choices=1 seed=1 clock-baseline=0"));
+    let output = run(&fixture.0, &["--choices", "3"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid choice number 3"));
+    let output = run(&fixture.0, &[]);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, "[1] あ\n[2] い\n".as_bytes());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("end of choice input"));
+}
+
+#[test]
+fn offscreen_output_stays_in_trace_and_seed_and_clock_are_reported() {
+    let fixture =
+        Fixture::new(&[b"T\x02\x80\x7f\x40\x7f\x82\xa0T\x50\x7f\x01\x2c\x7f\x82\xa2ZZ\0"]);
+    let output = run(
+        &fixture.0,
+        &["--trace", "--seed", "4294967295", "--clock-baseline", "123"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "い\n".as_bytes());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("draw\t0\t00000026\twindow=0\tx=640\ty=0\tあ"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("messages=1 draws=1 choices=0 seed=4294967295 clock-baseline=123"));
+}
+
+#[test]
+fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
     let Some(root) = std::env::var_os("SYSTEM35_SAMPLES") else {
         eprintln!("SKIP real VM regression: SYSTEM35_SAMPLES is not set");
         return;
     };
+    if !cfg!(windows) {
+        eprintln!("SKIP real VM regression: ZZ3 needs the Windows desktop host");
+        return;
+    }
+    let hashes = [
+        "2fda9060fa41095086025009357c0df0c47674a5af8557acdc5ccfc88a059328",
+        "6803ff7b17b1a06850f33f8ee5eff7b3b6f774fcd18293b6f3308addc4a668b7",
+    ];
     let mut directories = vec![PathBuf::from(root)];
-    let mut found = None;
+    let mut found = [None, None];
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory).unwrap() {
             let entry = entry.unwrap();
@@ -140,50 +183,50 @@ fn real_jp_cd_startup_pins_the_first_literal_events_and_the_current_stop() {
             }
             let path = entry.path();
             if !path
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().ends_with(b"SA.ALD"))
+                .file_stem()
+                .is_some_and(|name| name.as_encoded_bytes().ends_with(b"SA"))
             {
                 continue;
             }
             let hash = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
-            if hash == "2fda9060fa41095086025009357c0df0c47674a5af8557acdc5ccfc88a059328" {
-                found = Some(path.parent().unwrap().to_path_buf());
-                break;
+            if let Some(index) = hashes.iter().position(|&expected| expected == hash) {
+                found[index] = Some(path.parent().unwrap().to_path_buf());
             }
         }
-        if found.is_some() {
-            break;
-        }
     }
-    let directory = found.expect("missing registered JP-CD scenario archive");
-    let output = run(&directory, &["--max-lines", "8"]);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
-        8
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&output.stdout)),
-        "f4937c1e3f5bdc1e88a203bcea687ba607c7fb2ac89aeba089ce04182f1b578c"
-    );
-    let output = run(&directory, &[]);
-    assert!(!output.status.success());
-    assert_eq!(
-        output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
-        54
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&output.stdout)),
-        "81836546b9417286334b613a988143027a2e88b1fc20afb0aaecef09a541f7e2"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("VM page 33 at 0x0000099d: unimplemented command LP"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("instructions=47398 distinct-commands=34"),
-        "{stderr}"
-    );
-    eprintln!("VM regression: JP-CD 8 limited / 54 literal events; current stop LP");
+    for (index, directory) in found.into_iter().enumerate() {
+        let directory = directory.expect("missing registered Japanese scenario archive");
+        for (args, lines, messages, instructions, choices, hash) in [
+            (
+                vec![],
+                226,
+                221,
+                57433,
+                1,
+                "1e58c1ab9658535e1616db642cad212f1f64bd1698da6db9b90b295ccc710f45",
+            ),
+            (
+                vec!["--choices", "5"],
+                245,
+                235,
+                58615,
+                2,
+                "2ef02ebb282778cd2eaa13c71edc8b3a5d82d33056f66b53ae8fbc98f954c39c",
+            ),
+        ] {
+            let output = run(&directory, &args);
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
+                lines
+            );
+            assert_eq!(format!("{:x}", Sha256::digest(&output.stdout)), hash);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=59 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{stderr}");
+            assert!(!stderr.contains("unimplemented=1"));
+        }
+        eprintln!(
+            "VM regression set {index}: 221 messages to first choice; 235 messages with --choices 5"
+        );
+    }
 }

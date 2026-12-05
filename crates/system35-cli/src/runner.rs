@@ -1,21 +1,47 @@
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
 
 use encoding_rs::{Encoding, SHIFT_JIS};
+use sha2::{Digest, Sha256};
 use system35_core::ald::ArchiveSet;
-use system35_core::sco::{InstructionKind, Opcode, Page, expand_message};
-use system35_core::vm::{DEFAULT_STEP_LIMIT, Event, Host, Vm};
+use system35_core::sco::{ExecutablePage, Opcode, expand_message};
+use system35_core::vm::{DEFAULT_STEP_LIMIT, Event, Host, Location, TraceKind, Vm};
 
 use crate::Result;
 
 struct TextHost {
     ticks: u32,
     random: u32,
+    seed: u32,
+    baseline: u32,
+    display: Option<[u16; 3]>,
+    title: bool,
+    title_clicks: usize,
+    map: bool,
+}
+
+impl TextHost {
+    fn new(seed: u32, baseline: u32) -> Self {
+        Self {
+            ticks: baseline,
+            random: seed,
+            seed,
+            baseline,
+            display: None,
+            title: false,
+            title_clicks: 0,
+            map: false,
+        }
+    }
 }
 
 impl Host for TextHost {
+    fn key(&mut self, mode: u16) -> std::result::Result<u16, system35_core::vm::ErrorKind> {
+        Ok(if mode <= 1 { 16 } else { 0 })
+    }
     fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
     fn ticks(&self) -> u32 {
         self.ticks
@@ -24,9 +50,107 @@ impl Host for TextHost {
         self.ticks = self.ticks.wrapping_add(milliseconds);
     }
     fn random(&mut self, upper: u16) -> u16 {
-        self.random = (u64::from(self.random) * 16807 % 2147483647) as u32;
+        let state = self.random as i32;
+        let difference = (state % 127773)
+            .wrapping_mul(16807)
+            .wrapping_sub((state / 127773).wrapping_mul(2836));
+        self.random = if difference > 0 {
+            difference as u32
+        } else {
+            difference.wrapping_add(2147483647) as u32
+        };
         ((f64::from(self.random) * f64::from(upper) / 2147483647.0 + 1.0) as u32) as u16
     }
+    fn desktop(&mut self) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
+        if let Some(display) = self.display {
+            return Ok(display);
+        }
+        let display = desktop_metrics()
+            .map_err(|_| system35_core::vm::ErrorKind::Bounds("desktop metrics unavailable"))?;
+        self.display = Some(display);
+        Ok(display)
+    }
+    fn pointer(
+        &mut self,
+        location: Location,
+    ) -> std::result::Result<[u16; 3], system35_core::vm::ErrorKind> {
+        // The supported title screen has bitmap buttons, outside the text interface.
+        // Its fresh-install start button is rectangle 6 in the SCO data table.
+        let offsets = [0x2dc, 0x2f5, 0x3b9];
+        if self.title
+            && location.page == 11
+            && offsets.get(self.title_clicks) == Some(&location.offset)
+        {
+            let buttons = if self.title_clicks == 1 { 16 } else { 0 };
+            self.title_clicks += 1;
+            Ok([347, 331, buttons])
+        } else if self.map
+            && location
+                == (Location {
+                    page: 9,
+                    offset: 0x60,
+                })
+        {
+            Ok([347, 331, 0])
+        } else if self.map && location.page == 13 {
+            // Open the scenario's own context menu; it supplies the numbered choices.
+            match location.offset {
+                0x359 | 0x370 | 0xb26 => Ok([347, 331, 0]),
+                0x13f => Ok([347, 331, 32]),
+                _ => Err(system35_core::vm::ErrorKind::Bounds(
+                    "pointer input unavailable",
+                )),
+            }
+        } else {
+            Err(system35_core::vm::ErrorKind::Bounds(
+                "pointer input unavailable",
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn desktop_metrics() -> Result<[u16; 3]> {
+    use std::os::windows::process::CommandExt;
+    let script = r#"Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class System35Display {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr dc, int index);
+}
+'@
+$window = [System35Display]::GetDesktopWindow()
+$rect = New-Object System35Display+Rect
+if (-not [System35Display]::GetClientRect($window, [ref]$rect)) { exit 1 }
+$dc = [System35Display]::GetDC($window)
+if ($dc -eq [IntPtr]::Zero) { exit 1 }
+try { $bits = [System35Display]::GetDeviceCaps($dc, 12) } finally { [void][System35Display]::ReleaseDC($window, $dc) }
+[Console]::WriteLine(('{0} {1} {2}' -f $rect.right, $rect.bottom, $bits))
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(0x08000000)
+        .output()?;
+    if !output.status.success() {
+        return Err("cannot query desktop metrics".into());
+    }
+    let values: Vec<u16> = std::str::from_utf8(&output.stdout)?
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()?;
+    values
+        .try_into()
+        .map_err(|_| "invalid desktop metrics".into())
+}
+
+#[cfg(not(windows))]
+fn desktop_metrics() -> Result<[u16; 3]> {
+    Err("native desktop metrics require a platform host".into())
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
@@ -37,6 +161,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut max_lines = usize::MAX;
     let mut step_limit = DEFAULT_STEP_LIMIT;
     let mut trace = false;
+    let mut seed = 1;
+    let mut baseline = 0;
+    let mut choices = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
         if option == "--trace" {
@@ -61,6 +188,27 @@ pub fn run(args: &[OsString]) -> Result<()> {
                 step_limit = value
                     .parse()
                     .map_err(|_| "--step-limit must be a positive integer")?
+            }
+            Some("--seed") => seed = value.parse().map_err(|_| "--seed must be a u32 integer")?,
+            Some("--clock-baseline") => {
+                baseline = value
+                    .parse()
+                    .map_err(|_| "--clock-baseline must be a u32 integer")?
+            }
+            Some("--choices") => {
+                let answers = value
+                    .split(',')
+                    .map(|number| {
+                        number
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&number| number != 0)
+                            .ok_or("--choices requires positive comma-separated numbers")
+                    })
+                    .collect::<std::result::Result<VecDeque<_>, _>>()?;
+                if choices.replace(answers).is_some() {
+                    return Err("repeated --choices".into());
+                }
             }
             _ => return Err(format!("unknown run option {}", option.to_string_lossy()).into()),
         }
@@ -93,25 +241,32 @@ pub fn run(args: &[OsString]) -> Result<()> {
     inputs.sort();
     let mut archives = crate::input::open_set(&inputs)?;
     let mut vm = Vm::new(step_limit)?;
-    let mut host = TextHost {
-        ticks: 0,
-        random: 1,
-    };
+    let mut host = TextHost::new(seed, baseline);
     let mut out = BufWriter::new(io::stdout().lock());
     let result = execute(
         &mut archives,
         &mut vm,
         &mut host,
         &mut out,
-        encoding,
-        max_lines,
-        trace,
+        RunOptions {
+            encoding,
+            max_lines,
+            trace,
+            choices,
+        },
     );
     let flushed = out.flush();
-    report(&vm);
+    report(&vm, &host);
     result?;
     flushed?;
     Ok(())
+}
+
+struct RunOptions {
+    encoding: &'static Encoding,
+    max_lines: usize,
+    trace: bool,
+    choices: Option<VecDeque<usize>>,
 }
 
 fn execute(
@@ -119,10 +274,14 @@ fn execute(
     vm: &mut Vm,
     host: &mut TextHost,
     out: &mut impl Write,
-    encoding: &'static Encoding,
-    max_lines: usize,
-    trace: bool,
+    options: RunOptions,
 ) -> Result<()> {
+    let RunOptions {
+        encoding,
+        max_lines,
+        trace,
+        mut choices,
+    } = options;
     let mut lines = 0;
     while lines < max_lines {
         let link = vm.page() as usize;
@@ -134,7 +293,20 @@ fn execute(
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(usize::try_from(entry.size)?)?;
         archives.write_entry(index, &mut bytes)?;
-        let page = Page::decode(&bytes).map_err(|error| format!("ALD link {link}: {error}"))?;
+        let page =
+            ExecutablePage::decode(&bytes).map_err(|error| format!("ALD link {link}: {error}"))?;
+        if link == 11 {
+            host.title = Sha256::digest(&bytes).as_slice()
+                == [
+                    0xf9, 0x1b, 0x04, 0x34, 0xe0, 0x95, 0xd9, 0x7b, 0x0f, 0x64, 0x08, 0xad, 0xb9,
+                    0x0a, 0xd6, 0x20, 0xd8, 0x10, 0x65, 0x86, 0x99, 0x75, 0x2b, 0xbd, 0xa4, 0x71,
+                    0xe9, 0xbb, 0x92, 0xb3, 0x49, 0xf1,
+                ];
+        }
+        if link == 13 {
+            host.map = format!("{:x}", Sha256::digest(&bytes))
+                == "b0703c9d437c8221f015ea1c2ea54d9c85b87120789b50815c012865aad681ff";
+        }
         if page.header.page_id as usize != link {
             return Err(format!(
                 "ALD link {link}: mismatching SCO page ID {}",
@@ -143,24 +315,85 @@ fn execute(
             .into());
         }
         while vm.page() == page.header.page_id && lines < max_lines {
-            if trace {
-                let offset = vm.offset().unwrap_or(page.header.header_size);
-                let instruction = page.instructions.at_offset(offset)?;
-                let name = match instruction.as_ref().map(|instruction| &instruction.kind) {
-                    Some(InstructionKind::Command { opcode, .. }) => opcode.to_string(),
-                    Some(InstructionKind::Message { .. }) => "MESSAGE".to_owned(),
-                    _ => "INVALID".to_owned(),
+            let event = vm.step(&page, host);
+            if trace && let Some(instruction) = vm.last_instruction() {
+                let name = match instruction.kind {
+                    TraceKind::Command(opcode) => opcode.to_string(),
+                    TraceKind::Message => "MESSAGE".to_owned(),
                 };
-                eprintln!("trace\t{}\t{offset:08x}\t{name}", vm.page());
+                eprintln!(
+                    "trace\t{}\t{:08x}\t{name}",
+                    instruction.location.page, instruction.location.offset
+                );
             }
-            match vm.step(&page, host)? {
+            match event? {
                 Event::Continue => {}
                 Event::Halt => return Ok(()),
-                Event::Message { bytes, .. } => {
-                    let bytes = expand_message(&bytes);
+                Event::Message {
+                    location,
+                    bytes,
+                    compact,
+                } => {
+                    if trace {
+                        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                        eprintln!("message\t{}\t{:08x}\t{hex}", location.page, location.offset);
+                    }
+                    let bytes = if compact {
+                        expand_message(&bytes)
+                    } else {
+                        bytes
+                    };
                     let (text, _) = encoding.decode_without_bom_handling(&bytes);
                     writeln!(out, "{text}")?;
                     lines += 1;
+                }
+                Event::Draw(draw) => {
+                    if trace {
+                        let bytes = if draw.compact {
+                            expand_message(&draw.bytes)
+                        } else {
+                            draw.bytes
+                        };
+                        let (text, _) = encoding.decode_without_bom_handling(&bytes);
+                        eprintln!(
+                            "draw\t{}\t{:08x}\twindow={}\tx={}\ty={}\t{text}",
+                            draw.location.page, draw.location.offset, draw.window, draw.x, draw.y
+                        );
+                    }
+                }
+                Event::Choice { location } => {
+                    if trace {
+                        eprintln!(
+                            "choice\t{}\t{:08x}\toptions={}",
+                            location.page,
+                            location.offset,
+                            vm.options().len()
+                        );
+                    }
+                    for (index, option) in vm.options().iter().enumerate() {
+                        let bytes = expand_message(&option.bytes);
+                        let (text, _) = encoding.decode_without_bom_handling(&bytes);
+                        writeln!(out, "[{}] {text}", index + 1)?;
+                    }
+                    out.flush()?;
+                    let answer = if let Some(choices) = &mut choices {
+                        let Some(answer) = choices.pop_front() else {
+                            eprintln!("stopped: choices exhausted");
+                            return Ok(());
+                        };
+                        answer
+                    } else {
+                        let mut line = String::new();
+                        eprint!("choice> ");
+                        if io::stdin().lock().read_line(&mut line)? == 0 {
+                            eprintln!("stopped: end of choice input");
+                            return Ok(());
+                        }
+                        line.trim()
+                            .parse()
+                            .map_err(|_| "choice must be a positive integer")?
+                    };
+                    vm.choose(answer)?;
                 }
             }
         }
@@ -168,12 +401,17 @@ fn execute(
     Ok(())
 }
 
-fn report(vm: &Vm) {
+fn report(vm: &Vm, host: &TextHost) {
     let coverage = vm.coverage();
     eprintln!(
-        "coverage: instructions={} distinct-commands={}",
+        "coverage: instructions={} distinct-commands={} messages={} draws={} choices={} seed={} clock-baseline={}",
         coverage.instructions,
-        coverage.commands.len()
+        coverage.commands.len(),
+        coverage.messages,
+        coverage.draws,
+        coverage.choices,
+        host.seed,
+        host.baseline
     );
     for command in &coverage.commands {
         if command.stubbed != 0 || command.unimplemented != 0 {
@@ -191,10 +429,7 @@ mod tests {
 
     #[test]
     fn deterministic_random_uses_the_native_recurrence_and_one_based_result() {
-        let mut host = TextHost {
-            ticks: 0,
-            random: 1,
-        };
+        let mut host = TextHost::new(1, 0);
         let values: Vec<_> = (0..5).map(|_| host.random(100)).collect();
         assert_eq!(values, [1, 14, 76, 46, 54]);
         assert_eq!(host.random(0), 1);

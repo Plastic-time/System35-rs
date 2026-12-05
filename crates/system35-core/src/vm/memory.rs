@@ -28,6 +28,21 @@ pub(super) fn filled<T: Clone>(count: usize, value: T) -> Result<Vec<T>, ErrorKi
 }
 
 impl Memory {
+    pub fn write_words_before(&mut self, index: u16, words: &[u16]) -> Result<(), ErrorKind> {
+        let (slot, end) = self.address(index)?;
+        let array = match slot {
+            None => self.values.as_mut_slice(),
+            Some(slot) => self.arrays[slot].as_mut_slice(),
+        };
+        let start = end
+            .checked_sub(words.len())
+            .ok_or(ErrorKind::Bounds("saved words destination"))?;
+        array
+            .get_mut(start..end)
+            .ok_or(ErrorKind::Bounds("saved words destination"))?
+            .copy_from_slice(words);
+        Ok(())
+    }
     pub fn new() -> Result<Self, ErrorKind> {
         Ok(Self {
             values: filled(VARIABLES, 0)?,
@@ -81,6 +96,31 @@ impl Memory {
             Some(array) => self.arrays[array][element] = value,
             None => self.values[element] = value,
         }
+        Ok(())
+    }
+
+    pub fn words(&self, index: u16, count: usize) -> Result<&[u16], ErrorKind> {
+        let (array, start) = self.address(index)?;
+        let values = array.map_or(self.values.as_slice(), |slot| self.arrays[slot].as_slice());
+        start
+            .checked_add(count)
+            .and_then(|end| values.get(start..end))
+            .ok_or(ErrorKind::Bounds("variable span"))
+    }
+
+    pub fn write_words(&mut self, index: u16, words: &[u16]) -> Result<(), ErrorKind> {
+        let (array, start) = self.address(index)?;
+        let values = match array {
+            Some(slot) => self.arrays[slot].as_mut_slice(),
+            None => self.values.as_mut_slice(),
+        };
+        let end = start
+            .checked_add(words.len())
+            .ok_or(ErrorKind::Bounds("variable span"))?;
+        values
+            .get_mut(start..end)
+            .ok_or(ErrorKind::Bounds("variable span"))?
+            .copy_from_slice(words);
         Ok(())
     }
 

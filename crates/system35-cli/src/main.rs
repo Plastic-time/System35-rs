@@ -20,7 +20,8 @@ usage: system35 ald list <file.ald>...
        system35 ald extract <file.ald>... <out-dir> [--name <entry> | --link <index>]
        system35 sco disasm <file.ald>... [--name <page> | --link <index>] [--encoding <code-page>]
        system35 sco text <file.ald>... [--encoding <code-page>]
-       system35 run <game-data-dir> [--max-lines N] [--trace] [--step-limit N] [--encoding <code-page>]
+       system35 run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]
+                    [--seed N] [--clock-baseline N] [--step-limit N] [--encoding <code-page>]
 
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.

@@ -1,10 +1,11 @@
 //! Incremental execution of decoded S350 pages. See `docs/formats/vm.md`.
 
 mod memory;
+mod text;
 
 use std::fmt;
 
-use crate::sco::{self, InstructionKind, Opcode, Operand, Page};
+use crate::sco::{self, ExecutablePage, InstructionKind, Opcode, Operand};
 use memory::Memory;
 
 pub const DEFAULT_STEP_LIMIT: u64 = 1_000_000;
@@ -29,6 +30,7 @@ pub enum ErrorKind {
     Stack(&'static str),
     StepLimit(u64),
     Unimplemented(Opcode),
+    Choice(usize),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ impl fmt::Display for Error {
             ErrorKind::Stack(reason) => write!(f, "invalid call stack: {reason}"),
             ErrorKind::StepLimit(limit) => write!(f, "{limit} steps without a message or choice"),
             ErrorKind::Unimplemented(opcode) => write!(f, "unimplemented command {opcode}"),
+            ErrorKind::Choice(index) => write!(f, "invalid choice number {index}"),
         }
     }
 }
@@ -67,6 +70,45 @@ pub trait Host {
     fn ticks(&self) -> u32;
     fn advance(&mut self, milliseconds: u32);
     fn random(&mut self, upper: u16) -> u16;
+    fn draw(&mut self, _: &TextDraw) {}
+    fn desktop(&mut self) -> Result<[u16; 3], ErrorKind> {
+        Err(ErrorKind::Bounds("desktop metrics unavailable"))
+    }
+    /// Logical client coordinates and the native button mask (16 left, 32 right).
+    fn pointer(&mut self, _: Location) -> Result<[u16; 3], ErrorKind> {
+        Err(ErrorKind::Bounds("pointer input unavailable"))
+    }
+    fn key(&mut self, _: u16) -> Result<u16, ErrorKind> {
+        Err(ErrorKind::Bounds("key input unavailable"))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TextDraw {
+    pub location: Location,
+    pub bytes: Vec<u8>,
+    pub x: u16,
+    pub y: u16,
+    pub window: u16,
+    pub compact: bool,
+}
+
+#[derive(Debug)]
+pub struct ChoiceOption {
+    pub target: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TraceKind {
+    Command(Opcode),
+    Message,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Trace {
+    pub location: Location,
+    pub kind: TraceKind,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +118,11 @@ pub enum Event {
     Message {
         location: Location,
         bytes: Vec<u8>,
+        compact: bool,
+    },
+    Draw(TextDraw),
+    Choice {
+        location: Location,
     },
     Halt,
 }
@@ -92,6 +139,9 @@ pub struct CommandCount {
 pub struct Coverage {
     pub instructions: u64,
     pub commands: Vec<CommandCount>,
+    pub messages: u64,
+    pub draws: u64,
+    pub choices: u64,
 }
 
 impl Coverage {
@@ -119,9 +169,9 @@ impl Coverage {
     }
 }
 
-struct Frame {
-    location: Location,
-    page_call: bool,
+enum Frame {
+    Call { location: Location, page_call: bool },
+    Words { values: Vec<u16> },
 }
 
 pub struct Vm {
@@ -135,6 +185,12 @@ pub struct Vm {
     steps_without_message: u64,
     step_limit: u64,
     coverage: Coverage,
+    text: text::Text,
+    choice_open: bool,
+    choice_target: Option<u32>,
+    options: Vec<ChoiceOption>,
+    waiting: Option<Location>,
+    trace: Option<Trace>,
 }
 
 impl Vm {
@@ -157,6 +213,12 @@ impl Vm {
             steps_without_message: 0,
             step_limit,
             coverage: Coverage::default(),
+            text: text::Text::new(),
+            choice_open: false,
+            choice_target: None,
+            options: Vec::new(),
+            waiting: None,
+            trace: None,
         })
     }
 
@@ -174,7 +236,41 @@ impl Vm {
         self.memory.read(index)
     }
 
-    pub fn step(&mut self, page: &Page<'_>, host: &mut impl Host) -> Result<Event, Error> {
+    pub fn options(&self) -> &[ChoiceOption] {
+        &self.options
+    }
+    pub fn last_instruction(&self) -> Option<Trace> {
+        self.trace
+    }
+
+    pub fn choose(&mut self, number: usize) -> Result<(), Error> {
+        let location = self.waiting.ok_or(Error {
+            location: Location {
+                page: self.page,
+                offset: self.offset.unwrap_or(0),
+            },
+            kind: ErrorKind::Choice(number),
+        })?;
+        let option = number
+            .checked_sub(1)
+            .and_then(|index| self.options.get(index))
+            .ok_or(Error {
+                location,
+                kind: ErrorKind::Choice(number),
+            })?;
+        self.offset = Some(option.target);
+        self.options.clear();
+        self.waiting = None;
+        self.steps_without_message = 0;
+        Ok(())
+    }
+
+    pub fn step(
+        &mut self,
+        page: &ExecutablePage<'_>,
+        host: &mut impl Host,
+    ) -> Result<Event, Error> {
+        self.trace = None;
         let location = Location {
             page: self.page,
             offset: self.offset.unwrap_or(page.header.header_size),
@@ -185,63 +281,82 @@ impl Vm {
 
     fn step_inner(
         &mut self,
-        page: &Page<'_>,
+        page: &ExecutablePage<'_>,
         host: &mut impl Host,
         location: Location,
     ) -> Result<Event, ErrorKind> {
         if page.header.page_id != self.page {
             return Err(ErrorKind::WrongPage(page.header.page_id));
         }
+        if let Some(location) = self.waiting {
+            return Ok(Event::Choice { location });
+        }
+        if !self.choice_open
+            && !self.text.bytes.is_empty()
+            && !page
+                .continues_message(location.offset)
+                .map_err(ErrorKind::Decode)?
+        {
+            let visible = self.text.visible();
+            let x = self.text.x;
+            let y = self.text.y;
+            let (origin, bytes) = self.text.take()?;
+            self.text.advance(&bytes);
+            if visible {
+                self.steps_without_message = 0;
+                self.coverage.messages += 1;
+                return Ok(Event::Message {
+                    location: origin,
+                    bytes,
+                    compact: self.text.compact,
+                });
+            }
+            let draw = TextDraw {
+                location: origin,
+                bytes,
+                x,
+                y,
+                window: self.text.window,
+                compact: self.text.compact,
+            };
+            self.coverage.draws += 1;
+            host.draw(&draw);
+            return Ok(Event::Draw(draw));
+        }
         if self.steps_without_message >= self.step_limit {
             return Err(ErrorKind::StepLimit(self.step_limit));
         }
         let instruction = page
-            .instructions
-            .at_offset(location.offset)
-            .map_err(ErrorKind::Decode)?
-            .ok_or(ErrorKind::InvalidInstruction)?;
+            .instruction(location.offset, self.choice_open, |index| {
+                self.memory.read(index).ok()
+            })
+            .map_err(ErrorKind::Decode)?;
         self.steps_without_message += 1;
         self.coverage.instructions += 1;
         host.advance(1);
-        self.offset = Some(location.offset + instruction.raw.len() as u32);
+        self.offset = Some(
+            location
+                .offset
+                .checked_add(
+                    u32::try_from(instruction.raw.len())
+                        .map_err(|_| ErrorKind::Bounds("instruction size"))?,
+                )
+                .ok_or(ErrorKind::Bounds("instruction end"))?,
+        );
         match instruction.kind {
-            InstructionKind::Message {
-                bytes,
-                choice: false,
-            } => {
-                let mut message = Vec::new();
-                let mut fragment = bytes;
-                loop {
-                    if message.len() + fragment.len() > 255 {
-                        return Err(ErrorKind::Bounds("native message buffer"));
-                    }
-                    message
-                        .try_reserve_exact(fragment.len())
-                        .map_err(|_| ErrorKind::Allocation("message"))?;
-                    message.extend_from_slice(fragment);
-                    let next = page
-                        .instructions
-                        .at_offset(self.offset.ok_or(ErrorKind::InvalidInstruction)?)
-                        .map_err(ErrorKind::Decode)?;
-                    if let Some(next) = next
-                        && let InstructionKind::Message {
-                            bytes,
-                            choice: false,
-                        } = next.kind
-                    {
-                        self.offset = Some(next.offset + next.raw.len() as u32);
-                        fragment = bytes;
-                        continue;
-                    }
-                    break;
-                }
-                self.steps_without_message = 0;
-                Ok(Event::Message {
+            InstructionKind::Message { bytes, .. } => {
+                self.trace = Some(Trace {
                     location,
-                    bytes: message,
-                })
+                    kind: TraceKind::Message,
+                });
+                self.text.append(location, bytes)?;
+                Ok(Event::Continue)
             }
             InstructionKind::Command { opcode, operands } => {
+                self.trace = Some(Trace {
+                    location,
+                    kind: TraceKind::Command(opcode),
+                });
                 let index = self.coverage.record(opcode)?;
                 if opcode.bytes() == b"ZZ\0" {
                     return Ok(Event::Halt);
@@ -249,7 +364,11 @@ impl Vm {
                 match self.execute(page, host, opcode, &operands) {
                     Ok(stubbed) => {
                         self.coverage.commands[index].stubbed += u64::from(stubbed);
-                        Ok(Event::Continue)
+                        if let Some(location) = self.waiting {
+                            Ok(Event::Choice { location })
+                        } else {
+                            Ok(Event::Continue)
+                        }
                     }
                     Err(kind) => {
                         if matches!(kind, ErrorKind::Unimplemented(_)) {
@@ -281,7 +400,7 @@ impl Vm {
         self.stack
             .try_reserve(1)
             .map_err(|_| ErrorKind::Allocation("call stack"))?;
-        self.stack.push(Frame {
+        self.stack.push(Frame::Call {
             location: Location {
                 page: self.page,
                 offset: self.offset.ok_or(ErrorKind::InvalidInstruction)?,
@@ -293,12 +412,21 @@ impl Vm {
     }
 
     fn pop(&mut self, page_call: bool) -> Result<(), ErrorKind> {
-        let frame = self.stack.last().ok_or(ErrorKind::Stack("empty return"))?;
-        if frame.page_call != page_call {
+        if self.stack.is_empty() {
+            return Err(ErrorKind::Stack("empty return"));
+        }
+        let Some(Frame::Call {
+            location,
+            page_call: saved_page_call,
+        }) = self.stack.last()
+        else {
+            return Err(ErrorKind::Stack("empty return or non-call marker"));
+        };
+        if *saved_page_call != page_call {
             return Err(ErrorKind::Stack("return marker mismatch"));
         }
-        self.page = frame.location.page;
-        self.offset = Some(frame.location.offset);
+        self.page = location.page;
+        self.offset = Some(location.offset);
         self.stack.pop();
         self.stack_bytes -= if page_call { 13 } else { 7 };
         Ok(())
@@ -306,12 +434,112 @@ impl Vm {
 
     fn execute(
         &mut self,
-        page: &Page<'_>,
+        page: &ExecutablePage<'_>,
         host: &mut impl Host,
         opcode: Opcode,
         operands: &[Operand<'_>],
     ) -> Result<bool, ErrorKind> {
         match opcode.bytes() {
+            b"IK" => {
+                let mode = self.value(operands, 0)?;
+                if !matches!(mode, 0..=3 | 6) {
+                    return Err(ErrorKind::Unimplemented(opcode));
+                }
+                self.memory.write(0, host.key(mode)?)?;
+                host.command(opcode, &[mode], None);
+                return Ok(true);
+            }
+            b"US" => {
+                let base = reference(operands, 0)?;
+                let count = usize::from(self.value(operands, 1)?);
+                let size = 2 * count + 5;
+                if self.stack_bytes + size > STACK_BYTES {
+                    return Err(ErrorKind::Stack("overflow"));
+                }
+                let mut values = Vec::new();
+                values
+                    .try_reserve_exact(count)
+                    .map_err(|_| ErrorKind::Allocation("saved words"))?;
+                values.extend_from_slice(self.memory.words(base, count)?);
+                self.stack
+                    .try_reserve(1)
+                    .map_err(|_| ErrorKind::Allocation("saved words marker"))?;
+                self.stack.push(Frame::Words { values });
+                self.stack_bytes += size;
+            }
+            b"UG" => {
+                let base = reference(operands, 0)?;
+                let count = self.value(operands, 1)?;
+                let Some(Frame::Words { values, .. }) = self.stack.last_mut() else {
+                    return Err(ErrorKind::Stack("missing saved words marker"));
+                };
+                if count == 0 {
+                    self.memory.words(base, 0)?;
+                    if values.is_empty() {
+                        self.stack.pop();
+                        self.stack_bytes -= 5;
+                    }
+                    return Ok(false);
+                }
+                let copied = usize::from(count).min(values.len());
+                if copied == 0 {
+                    return Err(ErrorKind::Stack("empty saved words restore"));
+                }
+                let start = values.len() - copied;
+                self.memory
+                    .write_words_before(base.wrapping_add(count), &values[start..])?;
+                values.truncate(start);
+                self.stack_bytes -= 2 * copied;
+                if values.is_empty() {
+                    self.stack.pop();
+                    self.stack_bytes -= 5;
+                }
+            }
+            b"IM" => {
+                let location = self.trace.ok_or(ErrorKind::InvalidInstruction)?.location;
+                let [x, y, buttons] = host.pointer(location)?;
+                self.memory.write(reference(operands, 0)?, x)?;
+                self.memory.write(reference(operands, 1)?, y)?;
+                self.memory.write(0, buttons)?;
+                return Ok(true);
+            }
+            b"ZZ\x01" => self.memory.write(reference(operands, 0)?, 1)?,
+            b"ZZ\x03" => {
+                self.memory
+                    .write_words(reference(operands, 0)?, &host.desktop()?)?;
+                return Ok(true);
+            }
+            b"ZZ\x08" => self.memory.write(reference(operands, 0)?, u16::MAX)?,
+            b"$" => {
+                if self.choice_open {
+                    if self.options.len() >= 15 {
+                        return Err(ErrorKind::Bounds("native choice count"));
+                    }
+                    if self.text.origin.is_none() {
+                        self.text.origin =
+                            Some(self.trace.ok_or(ErrorKind::InvalidInstruction)?.location);
+                    }
+                    let (_, bytes) = self.text.take()?;
+                    self.options
+                        .try_reserve(1)
+                        .map_err(|_| ErrorKind::Allocation("choice options"))?;
+                    self.options.push(ChoiceOption {
+                        target: self.choice_target.take().ok_or(ErrorKind::Operand)?,
+                        bytes,
+                    });
+                    self.choice_open = false;
+                } else {
+                    self.choice_target = Some(target(operands, 0)?);
+                    self.choice_open = true;
+                }
+            }
+            b"]" => {
+                if !self.options.is_empty() {
+                    self.waiting = Some(self.trace.ok_or(ErrorKind::InvalidInstruction)?.location);
+                    self.steps_without_message = 0;
+                    self.coverage.choices += 1;
+                }
+            }
             b"!" => {
                 let value = self.value(operands, 1)?;
                 self.memory.write(reference(operands, 0)?, value)?;
@@ -405,6 +633,76 @@ impl Vm {
                 self.memory
                     .copy_string(self.value(operands, 0)?, self.value(operands, 1)?)?;
             }
+            b"H" => {
+                let width = usize::from(self.value(operands, 0)?);
+                let value = self.value(operands, 1)?;
+                let mut digits = [b' '; 255];
+                let mut number = [0u8; 5];
+                let mut remainder = value;
+                let mut count = 0;
+                loop {
+                    count += 1;
+                    number[5 - count] = b'0' + (remainder % 10) as u8;
+                    remainder /= 10;
+                    if remainder == 0 {
+                        break;
+                    }
+                }
+                let length = if width == 0 { count } else { width };
+                let copied = count.min(length);
+                digits[length - copied..length].copy_from_slice(&number[5 - copied..]);
+                let location = self.trace.ok_or(ErrorKind::InvalidInstruction)?.location;
+                for &digit in &digits[..length] {
+                    let bytes = if digit == b' ' {
+                        [0x81, 0x40]
+                    } else {
+                        [0x82, 0x4f + digit - b'0']
+                    };
+                    self.text.append(location, &bytes)?;
+                }
+            }
+            b"X" => {
+                let bytes = self.memory.string(self.value(operands, 0)?)?;
+                let end = bytes
+                    .iter()
+                    .position(|&byte| byte == 0)
+                    .unwrap_or(bytes.len());
+                self.text.append(
+                    self.trace.ok_or(ErrorKind::InvalidInstruction)?.location,
+                    &bytes[..end],
+                )?;
+            }
+            b"T" => {
+                self.text.x = self.value(operands, 0)?;
+                self.text.y = self.value(operands, 1)?;
+            }
+            b"QD" => {
+                let slot = self.value(operands, 0)?;
+                self.memory.write(0, 1)?;
+                host.command(opcode, &[slot], None);
+                return Ok(true);
+            }
+            b"LP" | b"LT" | b"QT" => {
+                self.value(operands, 0)?;
+                if opcode.bytes() == b"LP" {
+                    self.value(operands, 2)?;
+                    reference(operands, 1)?;
+                } else {
+                    self.memory.write_words(reference(operands, 1)?, &[0; 6])?;
+                }
+                self.memory.write(0, 255)?;
+                return Ok(true);
+            }
+            b"NB" => {
+                let count = usize::from(self.value(operands, 2)?);
+                let source = self.memory.words(reference(operands, 1)?, count)?;
+                let mut words = Vec::new();
+                words
+                    .try_reserve_exact(count)
+                    .map_err(|_| ErrorKind::Allocation("NB copy"))?;
+                words.extend_from_slice(source);
+                self.memory.write_words(reference(operands, 0)?, &words)?;
+            }
             b"#" => {
                 let index = self.value(operands, 1)?;
                 if index == 0 {
@@ -455,7 +753,10 @@ impl Vm {
                 let operation = self.value(operands, 0)?;
                 let value = self.value(operands, 1)?;
                 match operation {
-                    1 => host.command(opcode, &[operation, value], None),
+                    1 => {
+                        self.text.clear();
+                        host.command(opcode, &[operation, value], None);
+                    }
                     3 if value == 10000 || value == 10001 => {
                         host.command(opcode, &[operation, value], None)
                     }
@@ -468,10 +769,19 @@ impl Vm {
                 }
                 return Ok(true);
             }
-            b"R" => {}
+            b"R" => self.text.newline(),
+            b"A" => {
+                self.text.clear();
+                host.command(opcode, &[], None);
+                return Ok(true);
+            }
             b"MT" | b"MV" | b"WW" | b"WV" | b"CC" | b"CF" | b"CS" | b"J\0" | b"G\0" | b"PC"
-            | b"SP" | b"ZG" | b"ZC" | b"ZM" | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01"
-            | b"B\x02" | b"B\x03" | b"B\x04" => {
+            | b"CB" | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES"
+            | b"PF\0" | b"PF\x01" | b"PF\x02" | b"PF\x03" | b"PW\0" | b"PW\x01" | b"PW\x02"
+            | b"PW\x03" | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"SS" | b"SF\0"
+            | b"SF\x01" | b"SF\x02" | b"SF\x03" | b"G\x01" | b"SP" | b"ZG" | b"ZC" | b"ZM"
+            | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02" | b"B\x03" | b"B\x04"
+            | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
                 let mut values = [0; 16];
                 let mut count = 0;
                 let mut text = None;
@@ -487,6 +797,18 @@ impl Vm {
                     };
                     *values.get_mut(count).ok_or(ErrorKind::Operand)? = value;
                     count += 1;
+                }
+                match opcode.bytes() {
+                    b"B\x03" => self
+                        .text
+                        .define(values[0], values[1], values[2], values[3], values[4])?,
+                    b"B\x04" if values[5] == 0 => self.text.select(values[0])?,
+                    b"WV" => self
+                        .text
+                        .viewport(values[0], values[1], values[2], values[3]),
+                    b"ZM" => self.text.font = values[0],
+                    b"ZL" => self.text.line_spacing = values[0],
+                    _ => {}
                 }
                 host.command(opcode, &values[..count], text);
                 return Ok(true);

@@ -280,6 +280,12 @@ impl<'a> ExecutablePage<'a> {
         body_data(&self.header, self.bytes, offset, length)
     }
 
+    /// The native scanner retains its display buffer before text, H or X.
+    pub fn continues_message(&self, offset: u32) -> Result<bool, Error> {
+        let byte = self.data(offset, 1)?[0];
+        Ok(byte == b' ' || byte >= 0x80 || byte == b'H' || byte == b'X')
+    }
+
     /// Decode at the native cursor. Choice state is supplied by the VM and is
     /// never reset by loading a page. Variable lookup must use runtime values.
     pub fn instruction(
