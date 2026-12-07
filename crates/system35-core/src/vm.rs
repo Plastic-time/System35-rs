@@ -346,10 +346,10 @@ impl Vm {
 
     /// Finish a choice's host effects without executing the next instruction.
     pub fn settle(&mut self, host: &mut impl Host) -> Result<(), Error> {
-        let location = Location {
+        let location = self.menu_closed.unwrap_or(Location {
             page: self.page,
             offset: self.offset.unwrap_or(0),
-        };
+        });
         self.settle_inner(host)
             .map_err(|kind| Error { location, kind })
     }
@@ -401,6 +401,13 @@ impl Vm {
         self.audio
             .synchronize(host)
             .map_err(|kind| Error { location, kind })?;
+        if page.header.page_id != self.page {
+            return Err(Error {
+                location,
+                kind: ErrorKind::WrongPage(page.header.page_id),
+            });
+        }
+        self.settle(host)?;
         let event = self
             .step_inner(page, host, location)
             .map_err(|kind| Error { location, kind })?;
@@ -430,10 +437,6 @@ impl Vm {
         host: &mut impl Host,
         location: Location,
     ) -> Result<Event, ErrorKind> {
-        if page.header.page_id != self.page {
-            return Err(ErrorKind::WrongPage(page.header.page_id));
-        }
-        self.settle_inner(host)?;
         if let Some(location) = self.waiting {
             return Ok(Event::Choice { location });
         }

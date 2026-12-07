@@ -670,3 +670,26 @@ fn a_completion_pump_error_keeps_the_handler_location() {
     assert_eq!(error.location.offset, 32);
     assert_eq!(error.kind, ErrorKind::HostUnavailable("audio messages"));
 }
+
+#[test]
+fn a_deferred_menu_pump_error_keeps_the_choice_handler_location() {
+    for explicit_settle in [false, true] {
+        let mut body = b"$".to_vec();
+        body.extend(41_u32.to_le_bytes());
+        body.extend(b"\x82\xa0$]ZZ\0");
+        let bytes = page(&body);
+        let page = ExecutablePage::decode(&bytes).unwrap();
+        let mut vm = Vm::new(100).unwrap();
+        let mut host = AudioHost::default();
+        while !matches!(vm.step(&page, &mut host).unwrap(), Event::Choice { .. }) {}
+        vm.choose(1).unwrap();
+        host.pump_error = true;
+        let error = if explicit_settle {
+            vm.settle(&mut host).unwrap_err()
+        } else {
+            vm.step(&page, &mut host).unwrap_err()
+        };
+        assert_eq!(error.location.offset, 40);
+        assert_eq!(error.kind, ErrorKind::HostUnavailable("audio messages"));
+    }
+}
