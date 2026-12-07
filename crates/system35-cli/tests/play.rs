@@ -689,6 +689,10 @@ fn unwritable_saves_return_255_report_once_and_keep_the_game_running() {
     let fixture = game_with_body(&body);
     let path = fixture.0.join("testSA.ASD");
     std::fs::write(&path, b"existing save").unwrap();
+    // An unreadable settings file is a different kind of failure and must
+    // not use up the save notice.
+    let settings = fixture.0.join("system35.settings");
+    std::fs::write(&settings, "#".repeat(5000)).unwrap();
     let original = std::fs::metadata(&path).unwrap().permissions();
     let mut permissions = original.clone();
     permissions.set_readonly(true);
@@ -702,8 +706,13 @@ fn unwritable_saves_return_255_report_once_and_keep_the_game_running() {
         1,
         "{stderr}"
     );
+    assert_eq!(
+        stderr.matches("notice: cannot read settings").count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"existing save");
-    assert!(fixture.0.join("system35.settings").is_file());
+    assert!(settings.is_file());
 }
 
 #[cfg(windows)]

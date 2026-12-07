@@ -12,7 +12,7 @@ pub(super) struct Ui {
     cancelled: Cell<u32>,
     staff_page: Cell<usize>,
     pub skip: Cell<bool>,
-    notice: Cell<bool>,
+    notices: RefCell<Vec<String>>,
     keep_settings_file: Cell<bool>,
     icon: Cell<HICON>,
     background: Cell<HWND>,
@@ -28,7 +28,7 @@ impl Ui {
             cancelled: Cell::new(0),
             staff_page: Cell::new(0),
             skip: Cell::new(false),
-            notice: Cell::new(false),
+            notices: RefCell::new(Vec::new()),
             keep_settings_file: Cell::new(false),
             icon: Cell::new(null_mut()),
             background: Cell::new(null_mut()),
@@ -46,8 +46,12 @@ impl Ui {
             self.persistence_notice(&format!("cannot save settings: {error}"));
         }
     }
+    /// Report each kind of failure once: the text before the first colon.
     pub fn persistence_notice(&self, message: &str) {
-        if !self.notice.replace(true) {
+        let kind = message.split(':').next().unwrap_or(message);
+        let mut notices = self.notices.borrow_mut();
+        if !notices.iter().any(|k| k == kind) {
+            notices.push(kind.to_owned());
             eprintln!("notice: {message}");
         }
     }

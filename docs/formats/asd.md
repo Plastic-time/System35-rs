@@ -29,7 +29,8 @@ game's ALD files. A disc source writes them in `savedata` beside its CUE.
 `--save-dir <directory>` overrides this location. The ASD names and contents
 are unchanged, so files can be copied between the original and this player.
 The image and original archives are never written. Failed persistence
-returns v0=255, prints one notice and leaves the game running. `run` and
+returns v0=255, prints one notice per kind of failure and leaves the game
+running. `run` and
 `render` use a private in-memory store for the current run.
 
 ## Version 2 layout

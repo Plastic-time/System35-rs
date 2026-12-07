@@ -222,7 +222,8 @@ writes `<prefix>S[A..Z].ASD` beside the ALDs. A disc layout creates
 these ASD files between that directory and the original game's save
 directory to carry progress between players. `--save-dir <directory>`
 optionally selects another writable location. An unwritable location
-returns v0=255 to the scenario, prints one notice and keeps playing.
+returns v0=255 to the scenario and keeps playing. Each kind of failure
+(saves, settings, fonts) prints one notice per session.
 
 Settings are UTF-8 `system35.settings` in the same writable directory.
 The file records font, window/fullscreen mode, fullscreen size and automatic
