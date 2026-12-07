@@ -810,7 +810,10 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let window =
         Window::with_ui(assets.ui, settings, saves.directory().to_path_buf()).map_err(platform)?;
     if let Some(error) = settings_error {
-        window.persistence_notice(&format!("cannot read settings: {error}"));
+        window.keep_settings_file();
+        window.persistence_notice(&format!(
+            "cannot read settings: {error}; defaults are used and the file is kept"
+        ));
     }
     let started = system35_desktop::ticks();
     let baseline = baseline.unwrap_or(started);

@@ -28,57 +28,61 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// Each field stands alone, like a native registry value: a missing,
+    /// unknown or invalid field keeps its default, and a later line wins.
     pub fn parse(text: &str) -> io::Result<Self> {
         if text.len() > 4096 {
             return Err(io::Error::other("settings file exceeds 4096 bytes"));
         }
-        let invalid = || io::Error::other("invalid System35 settings field");
         let mut settings = Self::default();
-        let mut seen = std::collections::BTreeSet::new();
-        for line in text
-            .lines()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        {
-            let (key, value) = line.split_once('=').ok_or_else(invalid)?;
-            if !seen.insert(key) {
-                return Err(invalid());
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
             }
-            let boolean = || match value {
-                "0" => Ok(false),
-                "1" => Ok(true),
-                _ => Err(invalid()),
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
             };
-            match key {
+            let value = value.trim();
+            let boolean = || match value {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            };
+            let size = |v: &str| {
+                v.trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=65535).contains(n))
+            };
+            match key.trim() {
                 "Version" if value.len() < 512 => settings.version = value.into(),
-                "FontName" if value.len() <= 128 && !value.contains('\0') => {
+                // LF_FACESIZE holds 31 UTF-16 units and a terminator.
+                "FontName" if value.encode_utf16().count() < 32 && !value.contains('\0') => {
                     settings.font_name = value.into()
                 }
-                "FullScreen" => settings.fullscreen = boolean()?,
-                "AutoCursorEnable" => settings.auto_cursor = boolean()?,
+                "FullScreen" => settings.fullscreen = boolean().unwrap_or(settings.fullscreen),
+                "AutoCursorEnable" => {
+                    settings.auto_cursor = boolean().unwrap_or(settings.auto_cursor)
+                }
                 "AutoCursorCount" => {
-                    let n = value.parse::<u32>().map_err(|_| invalid())?;
-                    if n == 0 || n > 1000 {
-                        return Err(invalid());
+                    if let Some(n) = value.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)) {
+                        settings.auto_cursor_count = n;
                     }
-                    settings.auto_cursor_count = n;
                 }
                 "FullScreenSize" => {
-                    let (w, h) = value.split_once(',').ok_or_else(invalid)?;
-                    let w = w.parse::<u32>().map_err(|_| invalid())?;
-                    let h = h.parse::<u32>().map_err(|_| invalid())?;
-                    if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-                        return Err(invalid());
+                    if let Some((Some(w), Some(h))) =
+                        value.split_once(',').map(|(w, h)| (size(w), size(h)))
+                    {
+                        settings.fullscreen_size = (w, h);
                     }
-                    settings.fullscreen_size = (w, h);
                 }
                 "WindowType" => {
-                    settings.window_type = match value {
-                        "1" => 1,
-                        "2" => 2,
-                        _ => return Err(invalid()),
+                    if let Ok(n @ (1 | 2)) = value.parse::<u32>() {
+                        settings.window_type = n;
                     }
                 }
-                _ => return Err(invalid()),
+                _ => {}
             }
         }
         Ok(settings)
@@ -132,11 +136,35 @@ mod tests {
             "AutoCursorCount=0",
             "AutoCursorCount=4294967296",
             "FullScreenSize=0,400",
-            "FullScreen=1\nFullScreen=0",
             "FontName=a\0b",
+            "FontName=a face name longer than LF_FACESIZE",
+            "FutureKey=1",
+            "no separator",
         ] {
-            assert!(Settings::parse(text).is_err(), "{text}");
+            let parsed = Settings::parse(&format!("{text}\nWindowType=2\n")).unwrap();
+            let expected = Settings {
+                window_type: 2,
+                ..Settings::default()
+            };
+            assert_eq!(parsed, expected, "{text}");
         }
+        assert!(
+            !Settings::parse("FullScreen=1\nFullScreen=0")
+                .unwrap()
+                .fullscreen
+        );
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
+        assert!(Settings::parse(&"#".repeat(4097)).is_err());
+    }
+
+    #[test]
+    fn hand_edited_files_with_a_bom_spaces_and_comments_keep_every_field() {
+        let s = Settings::parse(
+            "\u{feff}FullScreen = 1 \r\n  # comment\r\n WindowType=2\r\nFullScreenSize= 800 , 600\r\n",
+        )
+        .unwrap();
+        assert!(s.fullscreen);
+        assert_eq!(s.window_type, 2);
+        assert_eq!(s.fullscreen_size, (800, 600));
     }
 }

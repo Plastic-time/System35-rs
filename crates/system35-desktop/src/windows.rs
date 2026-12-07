@@ -516,6 +516,12 @@ impl Window {
             *self.events.capture_source.borrow_mut() = Some(frame);
         }
     }
+    /// Do not replace a settings file this run could not read.
+    pub fn keep_settings_file(&self) {
+        if let Some(ui) = &self.events.ui {
+            ui.keep_settings_file();
+        }
+    }
     pub fn persistence_notice(&self, message: &str) {
         if let Some(ui) = &self.events.ui {
             ui.persistence_notice(message);

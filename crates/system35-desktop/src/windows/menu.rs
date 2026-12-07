@@ -13,6 +13,7 @@ pub(super) struct Ui {
     staff_page: Cell<usize>,
     pub skip: Cell<bool>,
     notice: Cell<bool>,
+    keep_settings_file: Cell<bool>,
     icon: Cell<HICON>,
     background: Cell<HWND>,
 }
@@ -28,11 +29,19 @@ impl Ui {
             staff_page: Cell::new(0),
             skip: Cell::new(false),
             notice: Cell::new(false),
+            keep_settings_file: Cell::new(false),
             icon: Cell::new(null_mut()),
             background: Cell::new(null_mut()),
         }
     }
+    /// A settings file that could not be read is left for the player to fix.
+    pub fn keep_settings_file(&self) {
+        self.keep_settings_file.set(true);
+    }
     pub fn persist(&self) {
+        if self.keep_settings_file.get() {
+            return;
+        }
         if let Err(error) = self.settings.borrow().write(&self.directory) {
             self.persistence_notice(&format!("cannot save settings: {error}"));
         }

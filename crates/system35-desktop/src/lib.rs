@@ -75,6 +75,7 @@ mod unsupported {
             None
         }
         pub fn set_capture_source(&self, _: Frame) {}
+        pub fn keep_settings_file(&self) {}
         pub fn persistence_notice(&self, message: &str) {
             eprintln!("notice: {message}");
         }

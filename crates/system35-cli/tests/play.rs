@@ -650,6 +650,31 @@ fn a_saved_font_missing_on_this_machine_falls_back_and_the_game_runs() {
 
 #[cfg(windows)]
 #[test]
+fn hand_edited_settings_are_read_and_an_unreadable_file_is_not_replaced() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let fixture = game();
+    let settings = fixture.0.join("system35.settings");
+    std::fs::write(&settings, "\u{feff}WindowType = 2\r\nFutureKey=1\r\n").unwrap();
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("cannot read settings"), "{stderr}");
+    let saved = std::fs::read_to_string(&settings).unwrap();
+    assert!(saved.contains("WindowType=2"), "{saved}");
+
+    let unreadable = format!("WindowType=2\n{}\n", "#".repeat(5000));
+    std::fs::write(&settings, &unreadable).unwrap();
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("cannot read settings"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), unreadable);
+}
+
+#[cfg(windows)]
+#[test]
 fn unwritable_saves_return_255_report_once_and_keep_the_game_running() {
     let Some(runtime) = window_runtime() else {
         return;

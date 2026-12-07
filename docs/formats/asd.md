@@ -143,7 +143,10 @@ RegCreateKeyExA. The player reads or writes neither registry key.
 
 **Derived mapping:** `system35.settings` is UTF-8 plain text in the same
 writable directory as the ASD files, with one `key=value` per line.
-Missing fields take these defaults. Settings are saved on window-mode
+Like separate registry values, each field stands alone: a missing, unknown
+or invalid field takes its default, spaces and a byte order mark are
+ignored, and a later line wins. A file that cannot be read at all (over
+4 KiB, not UTF-8) is reported once and left unchanged for the session. Settings are saved on window-mode
 changes and exit, matching native destruction-time persistence.
 
 | File key | Native value | Default |
