@@ -199,6 +199,50 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
 
 #[cfg(windows)]
 #[test]
+fn a_reset_completion_can_close_the_replacement_effect_at_the_handler_epilogue() {
+    use std::fs;
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    if let Err(system35_host::font::Error::FontUnavailable(face)) = system35_host::font::Font::new()
+    {
+        eprintln!("SKIP effect completion: font {face} is not installed");
+        return;
+    }
+    let mut body = b"SP\x41\x7f\x40\x7fSP\x41\x7f\x41\x7fSU\x8a\x7f\x8b\x7f{\x8a\x7f".to_vec();
+    let target = 32 + body.len() as u32 + 4 + 3;
+    body.extend(target.to_le_bytes());
+    // The assertion branch returns through an empty stack if SU is nonzero.
+    body.extend(b"%\x40\x7fZZ\0");
+    let cleanup = game_with_body(&body);
+    let mut wave = b"RIFF".to_vec();
+    wave.extend(22_086_u32.to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(22_050_u32.to_le_bytes());
+    wave.extend(22_050_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend(22_050_u32.to_le_bytes());
+    wave.resize(22_094, 128);
+    fs::write(
+        cleanup.0.join("testWA.ALD"),
+        support::fixture(1, &[(b"silence.wav", &wave)], &[(1, 1)], true),
+    )
+    .unwrap();
+    let output = play(&cleanup.0, &["--runtime", runtime.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "replacement must be inactive after the queued reset completion: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn play_requires_a_matching_runtime_before_opening_the_window() {
     if !cfg!(feature = "testing") {
         eprintln!("SKIP runtime startup regression: testing build is required");

@@ -25,6 +25,13 @@ struct Resources {
 
 impl Assets {
     #[cfg(feature = "desktop")]
+    pub fn pump(&mut self, milliseconds: u64) -> std::io::Result<()> {
+        if let Some(runtime) = &mut self.live {
+            runtime.pump(milliseconds)?;
+        }
+        Ok(())
+    }
+    #[cfg(feature = "desktop")]
     pub fn prepare(&mut self, trace: &Trace) -> std::io::Result<()> {
         if let Some(runtime) = &mut self.live {
             runtime.prepare(*trace)?;
@@ -90,7 +97,7 @@ impl Assets {
         }
         if !matches!(trace.action, Action::End | Action::Repeat)
             && let Some(runtime) = &mut self.live
-            && let Err(error) = runtime.submit(*trace)
+            && let Err(error) = runtime.submit(*trace).and_then(|()| runtime.flush())
         {
             eprintln!("notice: audio output stopped: {error}");
             self.live = None;
@@ -230,6 +237,7 @@ pub(super) mod capture {
         directory: Option<PathBuf>,
         events: Option<File>,
         submissions: Option<File>,
+        effect_writes: Option<File>,
         mixed: Option<File>,
         started: Instant,
         queued_since: Instant,
@@ -251,6 +259,7 @@ pub(super) mod capture {
             let mut sink = Self {
                 events: open("events.tsv")?,
                 submissions: open("submissions.tsv")?,
+                effect_writes: open("effect-writes.tsv")?,
                 mixed: open("mixed-s16le-44100-stereo.pcm")?,
                 directory,
                 started: Instant::now(),
@@ -270,11 +279,28 @@ pub(super) mod capture {
                     "serial\twall_ms\tpage\toffset\tcommand\tsource\trepeats\trate\tchannels\tbits\tbytes\tfile"
                 )?;
             }
+            if let Some(file) = &mut sink.effect_writes {
+                writeln!(file, "serial\twall_ms\tvirtual_ms\taccepted")?;
+            }
             Ok(sink)
         }
     }
 
     impl OutputSink for Sink {
+        fn effect_write_result(&mut self, event: &Trace, accepted: bool) -> std::io::Result<()> {
+            if let Some(file) = &mut self.effect_writes {
+                writeln!(
+                    file,
+                    "{}\t{}\t{}\t{}",
+                    self.serial,
+                    self.started.elapsed().as_millis(),
+                    event.milliseconds,
+                    u8::from(accepted)
+                )?;
+                file.flush()?;
+            }
+            Ok(())
+        }
         fn write(&mut self, frames: &[[i16; 2]]) -> std::io::Result<()> {
             if self.queued_frames()? == 0 {
                 self.queued_since = Instant::now();

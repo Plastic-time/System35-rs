@@ -380,9 +380,11 @@ fn both_japanese_sets_pin_the_audio_trace_through_the_first_turn() {
             .filter(|line| !line.contains("\taction=repeat\t") && !line.contains("\taction=end\t"))
             .collect();
         assert_eq!(commands.len(), 18);
+        // Effect End is timestamped when its queued DONE is dispatched. It can
+        // precede a later handler even when the physical buffer returned earlier.
         assert_eq!(
             format!("{:x}", Sha256::digest(trace.as_bytes())),
-            "3dcb2c1856eb9bb1ae247c94a072cce8ffa9174b5bfe3b250b8dc5c40ef94095"
+            "820d0535c074884dfcaf8ff37393c027e41463dd59f33c1562b6d4fb5d159238"
         );
         eprintln!(
             "Japanese audio trace set {index}: 18 commands, 32 events, first-turn checkpoint reached"

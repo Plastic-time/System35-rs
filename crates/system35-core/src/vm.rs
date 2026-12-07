@@ -140,6 +140,10 @@ pub trait Host {
     fn audio_status(&mut self) -> Result<Option<audio::LiveStatus>, ErrorKind> {
         Ok(None)
     }
+    /// Dispatch one queued completion at a native message-pump boundary.
+    fn audio_pump(&mut self, _: Location, _: u64) -> Result<(), ErrorKind> {
+        Ok(())
+    }
     fn audio_wait(&mut self, milliseconds: u32) -> Result<(), ErrorKind> {
         self.advance(milliseconds);
         Ok(())
@@ -277,7 +281,7 @@ pub struct Vm {
     choice_target: Option<u32>,
     options: Vec<ChoiceOption>,
     waiting: Option<Location>,
-    menu_closed: bool,
+    menu_closed: Option<Location>,
     image_counter: Option<u16>,
     trace: Option<Trace>,
     audio: audio::State,
@@ -309,7 +313,7 @@ impl Vm {
             choice_target: None,
             options: Vec::new(),
             waiting: None,
-            menu_closed: false,
+            menu_closed: None,
             image_counter: None,
             trace: None,
             audio: audio::State::default(),
@@ -351,9 +355,10 @@ impl Vm {
     }
 
     fn settle_inner(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
-        if self.menu_closed {
+        if let Some(location) = self.menu_closed {
             host.menu_closed()?;
-            self.menu_closed = false;
+            self.menu_closed = None;
+            self.pump_audio(host, location)?;
         }
         Ok(())
     }
@@ -378,7 +383,7 @@ impl Vm {
         }
         self.options.clear();
         self.waiting = None;
-        self.menu_closed = true;
+        self.menu_closed = Some(location);
         self.steps_without_message = 0;
         Ok(())
     }
@@ -396,8 +401,27 @@ impl Vm {
         self.audio
             .synchronize(host)
             .map_err(|kind| Error { location, kind })?;
-        self.step_inner(page, host, location)
-            .map_err(|kind| Error { location, kind })
+        let event = self
+            .step_inner(page, host, location)
+            .map_err(|kind| Error { location, kind })?;
+        // The native epilogue belongs to a completed handler, not scanner text
+        // or the extra event which flushes a message before that handler.
+        if !matches!(event, Event::Halt)
+            && self.waiting.is_none()
+            && self
+                .trace
+                .is_some_and(|trace| matches!(trace.kind, TraceKind::Command(_)))
+        {
+            self.pump_audio(host, location)
+                .map_err(|kind| Error { location, kind })?;
+        }
+        Ok(event)
+    }
+
+    fn pump_audio(&mut self, host: &mut impl Host, location: Location) -> Result<(), ErrorKind> {
+        self.audio.synchronize(host)?;
+        self.audio.pump_effect(host)?;
+        host.audio_pump(location, self.audio.milliseconds())
     }
 
     fn step_inner(
@@ -926,6 +950,7 @@ impl Vm {
                     }
                     3 => {
                         let input = host.wait(value)?;
+                        self.audio.waited(host)?;
                         self.memory.write(0, input)?;
                     }
                     4 => self.memory.write(0, host.random(value))?,

@@ -11,6 +11,8 @@ struct AudioHost {
     playing: bool,
     frames: u64,
     operations: Vec<&'static str>,
+    pumps: Vec<(system35_core::vm::Location, u64)>,
+    pump_error: bool,
 }
 
 impl Default for AudioHost {
@@ -24,11 +26,25 @@ impl Default for AudioHost {
             playing: false,
             frames: 10,
             operations: Vec::new(),
+            pumps: Vec::new(),
+            pump_error: false,
         }
     }
 }
 
 impl Host for AudioHost {
+    fn audio_pump(
+        &mut self,
+        location: system35_core::vm::Location,
+        milliseconds: u64,
+    ) -> Result<(), ErrorKind> {
+        self.pumps.push((location, milliseconds));
+        if self.pump_error {
+            Err(ErrorKind::HostUnavailable("audio messages"))
+        } else {
+            Ok(())
+        }
+    }
     fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
     fn ticks(&self) -> u32 {
         self.ticks
@@ -164,14 +180,21 @@ fn sl_counts_total_plays_and_zero_repeats_forever() {
 }
 
 #[test]
-fn sp_replaces_the_single_voice_and_preserves_variable_zero() {
+fn a_previous_reset_message_decrements_the_replacement_and_preserves_variable_zero() {
     let mut host = AudioHost::default();
     let vm = run(
         b"!\x80\x49\x7fSP\x41\x7f\x40\x7fSP\x42\x7f\x43\x7fSU\x8a\x7f\x8b\x7fZZ\0",
         &mut host,
     );
     assert_eq!(host.loads, [Source::Effect(1), Source::Effect(2)]);
-    assert_eq!(vm.audio().effect_voice.unwrap().repeats, 3);
+    // The old DONE acts on the current globals. Its busy rewrite is rejected,
+    // but the native callback already decremented the replacement's count.
+    assert_eq!(vm.audio().effect_voice.unwrap().repeats, 2);
+    assert!(
+        host.traces
+            .iter()
+            .any(|trace| trace.action == Action::Repeat)
+    );
     assert_eq!(vm.variable(0).unwrap(), 9);
     assert_eq!(vm.variable(10).unwrap(), 1);
     assert_eq!(vm.variable(11).unwrap(), 1);
@@ -475,7 +498,7 @@ fn a_clock_jump_reports_each_repeat_before_the_final_end() {
 
 #[test]
 fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
-    let bytes = page(b"SP\x41\x7f\x40\x7fY\x43\x7f\x0f\xa0\x7fZZ\0");
+    let bytes = page(b"SP\x41\x7f\x40\x7fY\x43\x7f\x27\x12\x7fZZ\0");
     // A one-millisecond voice would otherwise emit over 65,536 callbacks.
     let decoded = ExecutablePage::decode(&bytes).unwrap();
     let mut vm = Vm::new(100).unwrap();
@@ -489,7 +512,66 @@ fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
         }
     };
     assert_eq!(error.kind, ErrorKind::Bounds("audio notification burst"));
-    assert!(host.traces.len() < 10);
+    assert_eq!(host.traces.len(), 65_537);
+}
+
+#[test]
+fn a_reset_message_can_close_the_next_single_play_effect() {
+    let mut host = AudioHost::default();
+    let vm = run(
+        b"SP\x41\x7f\x40\x7fSP\x42\x7f\x41\x7fSU\x8a\x7f\x8b\x7fZZ\0",
+        &mut host,
+    );
+    assert!(vm.audio().effect_voice.is_none());
+    assert_eq!((vm.variable(10).unwrap(), vm.variable(11).unwrap()), (0, 0));
+    let end = host
+        .traces
+        .iter()
+        .find(|trace| trace.action == Action::End)
+        .unwrap();
+    assert_eq!((end.source, end.milliseconds), (Some(Source::Effect(2)), 2));
+}
+
+#[test]
+fn physical_eof_waits_for_the_next_handler_pump_and_freezes_elapsed_time() {
+    let bytes = page(b"SP\x41\x7f\x41\x7fSU\x8a\x7f\x8b\x7fSU\x8c\x7f\x8d\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost::default();
+    let mut vm = Vm::new(100).unwrap();
+    vm.step(&page, &mut host).unwrap();
+    host.advance(1000);
+    vm.step(&page, &mut host).unwrap();
+    // SU samples logical active before its epilogue dispatches the DONE.
+    assert_eq!(
+        (vm.variable(10).unwrap(), vm.variable(11).unwrap()),
+        (1, 10)
+    );
+    assert!(vm.audio().effect_voice.is_none());
+    vm.step(&page, &mut host).unwrap();
+    assert_eq!((vm.variable(12).unwrap(), vm.variable(13).unwrap()), (0, 0));
+}
+
+#[test]
+fn a_clock_jump_returns_one_effect_buffer_without_catching_up_unwritten_repeats() {
+    let bytes = page(b"SP\x41\x7f\x43\x7fSU\x8a\x7f\x8b\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost::default();
+    let mut vm = Vm::new(100).unwrap();
+    vm.step(&page, &mut host).unwrap();
+    host.advance(1000);
+    vm.step(&page, &mut host).unwrap();
+    assert_eq!(
+        (vm.variable(10).unwrap(), vm.variable(11).unwrap()),
+        (1, 10)
+    );
+    assert_eq!(vm.audio().effect_voice.unwrap().repeats, 2);
+    assert_eq!(
+        host.traces
+            .iter()
+            .filter(|trace| trace.action == Action::Repeat)
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -505,4 +587,86 @@ fn replacement_preparation_precedes_metadata_but_preload_does_not_cut_a_voice() 
             "prepare", "load", "load", "prepare", "load", "prepare", "load"
         ]
     );
+}
+
+#[test]
+fn completed_handlers_pump_once_but_scanner_and_message_flush_events_do_not() {
+    let mut host = AudioHost::default();
+    run(b"MV\x41\x7f\x82\xa0MV\x42\x7fZZ\0", &mut host);
+    assert_eq!(host.pumps.len(), 2);
+    assert_eq!(host.pumps[0].0.offset, 32);
+    assert_eq!(host.pumps[1].0.offset, 38);
+    assert_eq!(host.pumps.iter().map(|p| p.1).collect::<Vec<_>>(), [1, 3]);
+}
+
+#[test]
+fn inline_number_and_string_handlers_pump_before_the_message_is_flushed() {
+    let mut host = AudioHost::default();
+    run(
+        b"MS\x41\x7fA:H\x02\x4c\x7fX\x41\x7fMV\x41\x7fZZ\0",
+        &mut host,
+    );
+    assert_eq!(
+        host.pumps
+            .iter()
+            .map(|pump| pump.0.offset)
+            .collect::<Vec<_>>(),
+        [32, 38, 42, 45]
+    );
+}
+
+#[test]
+fn an_inline_number_handler_dispatches_an_already_returned_effect_before_su() {
+    let bytes = page(b"SP\x41\x7f\x41\x7fH\x02\x4c\x7fSU\x8a\x7f\x8b\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost::default();
+    let mut vm = Vm::new(100).unwrap();
+    vm.step(&page, &mut host).unwrap();
+    host.advance(1000);
+    while vm.step(&page, &mut host).unwrap() != Event::Halt {}
+    assert_eq!((vm.variable(10).unwrap(), vm.variable(11).unwrap()), (0, 0));
+}
+
+#[test]
+fn a_choice_pumps_its_epilogue_only_after_the_answer_and_host_restoration() {
+    let mut body = b"$".to_vec();
+    body.extend(41_u32.to_le_bytes());
+    body.extend(b"\x82\xa0$]ZZ\0");
+    let bytes = page(&body);
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = AudioHost::default();
+    let before;
+    loop {
+        let count = host.pumps.len();
+        if matches!(vm.step(&page, &mut host).unwrap(), Event::Choice { .. }) {
+            before = count;
+            break;
+        }
+    }
+    assert_eq!(host.pumps.len(), before);
+    assert!(matches!(
+        vm.step(&page, &mut host).unwrap(),
+        Event::Choice { .. }
+    ));
+    assert_eq!(host.pumps.len(), before);
+    vm.choose(1).unwrap();
+    vm.settle(&mut host).unwrap();
+    assert_eq!(host.pumps.len(), before + 1);
+    assert_eq!(host.pumps.last().unwrap().0.offset, 40);
+    vm.settle(&mut host).unwrap();
+    assert_eq!(host.pumps.len(), before + 1);
+}
+
+#[test]
+fn a_completion_pump_error_keeps_the_handler_location() {
+    let bytes = page(b"MV\x41\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost {
+        pump_error: true,
+        ..AudioHost::default()
+    };
+    let error = Vm::new(100).unwrap().step(&page, &mut host).unwrap_err();
+    assert_eq!(error.location.offset, 32);
+    assert_eq!(error.kind, ErrorKind::HostUnavailable("audio messages"));
 }

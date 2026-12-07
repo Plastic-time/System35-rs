@@ -1,6 +1,7 @@
 //! CD commands and one waveOut voice, driven by the host's clock.
 
 use super::{ErrorKind, Host, Location, Vm, reference};
+use crate::audio::completion::{DoneAction, EffectCompletionState};
 use crate::sco::{Opcode, Operand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +108,6 @@ pub struct Voice {
     pub source: Source,
     pub info: SourceInfo,
     pub started_ms: u64,
-    first_started_ms: u64,
     pub repeats: u16,
     origin: Location,
     command: Opcode,
@@ -130,6 +130,9 @@ pub struct State {
     milliseconds: u64,
     last_tick: Option<u32>,
     live_clock: bool,
+    effect_completion: EffectCompletionState,
+    effect_device_open: bool,
+    effect_played_frames: u64,
 }
 
 impl Default for State {
@@ -148,6 +151,9 @@ impl Default for State {
             milliseconds: 0,
             last_tick: None,
             live_clock: false,
+            effect_completion: EffectCompletionState::default(),
+            effect_device_open: false,
+            effect_played_frames: 0,
         }
     }
 }
@@ -178,91 +184,208 @@ impl State {
         self.milliseconds
     }
 
-    pub(super) fn synchronize(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
+    fn clock_target(&mut self, host: &impl Host) -> u64 {
         let tick = host.ticks();
-        if let Some(previous) = self.last_tick.replace(tick) {
-            self.milliseconds = self
-                .milliseconds
-                .saturating_add(u64::from(tick.wrapping_sub(previous)));
-        }
+        let delta = self
+            .last_tick
+            .replace(tick)
+            .map_or(0, |old| tick.wrapping_sub(old));
+        self.milliseconds.saturating_add(u64::from(delta))
+    }
+
+    pub(super) fn synchronize(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
+        let now = self.clock_target(host);
+        self.advance_to(host, now)
+    }
+
+    fn advance_to(&mut self, host: &mut impl Host, now: u64) -> Result<(), ErrorKind> {
+        self.milliseconds = now;
         if self.live_clock {
             return Ok(());
         }
-        let now = self.milliseconds;
-        for music in [true, false] {
-            let slot = if music {
-                &mut self.music_voice
-            } else {
-                &mut self.effect_voice
-            };
-            let Some(mut voice) = *slot else { continue };
-            let duration = voice.info.duration_ms();
-            if duration == 0 {
-                continue;
-            }
-            let finished = now.saturating_sub(voice.started_ms) / duration;
-            if finished == 0 {
-                continue;
-            }
-            let limit = if music {
-                self.music_repeats
-            } else if voice.repeats == 0 {
-                -1
-            } else {
-                i32::from(voice.repeats)
-            };
-            let completed = if limit >= 0 {
-                finished.min(limit as u64)
-            } else {
-                finished
-            };
-            if completed > 65536 {
-                return Err(ErrorKind::Bounds("audio notification burst"));
-            }
-            for cycle in 1..=completed {
-                let ended = limit >= 0 && cycle == limit as u64;
-                host.audio_trace(&Trace {
-                    location: voice.origin,
-                    command: voice.command,
-                    action: if ended { Action::End } else { Action::Repeat },
-                    source: Some(voice.source),
-                    milliseconds: voice
-                        .started_ms
-                        .saturating_add(duration.saturating_mul(cycle)),
-                    repeats: if limit < 0 {
-                        0
-                    } else {
-                        (limit as u64 - cycle) as u16
-                    },
-                    volume: self.volume,
-                    fade_ms: 0,
-                    available: true,
-                    movie_volume: self.movie_volume,
-                });
-            }
-            let ended = limit >= 0 && completed == limit as u64;
-            let at = voice
-                .started_ms
-                .saturating_add(duration.saturating_mul(completed));
-            if ended {
-                *slot = None;
-                if music {
-                    self.music = 0;
-                    self.music_repeats = -1;
-                }
-            } else {
-                voice.started_ms = at;
-                if limit >= 0 {
-                    if music {
-                        self.music_repeats -= completed as i32;
-                    } else {
-                        voice.repeats -= completed as u16;
-                    }
-                }
-                *slot = Some(voice);
-            }
+        self.advance_music(host, now)?;
+        if let Some(voice) = self.effect_voice
+            && self.effect_completion.header_in_queue()
+            && now.saturating_sub(voice.started_ms) >= voice.info.duration_ms()
+        {
+            self.effect_completion
+                .returned()
+                .map_err(completion_error)?;
+            self.effect_played_frames = self.effect_played_frames.saturating_add(voice.info.frames);
         }
         Ok(())
+    }
+
+    fn advance_music(&mut self, host: &mut impl Host, now: u64) -> Result<(), ErrorKind> {
+        let Some(mut voice) = self.music_voice else {
+            return Ok(());
+        };
+        let duration = voice.info.duration_ms();
+        if duration == 0 {
+            return Ok(());
+        }
+        let finished = now.saturating_sub(voice.started_ms) / duration;
+        let limit = self.music_repeats;
+        let completed = if limit >= 0 {
+            finished.min(limit as u64)
+        } else {
+            finished
+        };
+        if completed > 65536 {
+            return Err(ErrorKind::Bounds("audio notification burst"));
+        }
+        for cycle in 1..=completed {
+            let ended = limit >= 0 && cycle == limit as u64;
+            host.audio_trace(&Trace {
+                location: voice.origin,
+                command: voice.command,
+                action: if ended { Action::End } else { Action::Repeat },
+                source: Some(voice.source),
+                milliseconds: voice
+                    .started_ms
+                    .saturating_add(duration.saturating_mul(cycle)),
+                repeats: if limit < 0 {
+                    0
+                } else {
+                    (limit as u64 - cycle) as u16
+                },
+                volume: self.volume,
+                fade_ms: 0,
+                available: true,
+                movie_volume: self.movie_volume,
+            });
+        }
+        if limit >= 0 && completed == limit as u64 {
+            self.music_voice = None;
+            self.music = 0;
+            self.music_repeats = -1;
+        } else {
+            voice.started_ms = voice
+                .started_ms
+                .saturating_add(duration.saturating_mul(completed));
+            if limit >= 0 {
+                self.music_repeats -= completed as i32;
+            }
+            self.music_voice = Some(voice);
+        }
+        Ok(())
+    }
+
+    fn stop_effect(&mut self) -> Result<(), ErrorKind> {
+        if self.effect_device_open {
+            self.effect_completion.reset().map_err(completion_error)?;
+            self.effect_completion
+                .enqueue_closed()
+                .map_err(completion_error)?;
+            self.effect_device_open = false;
+        }
+        self.effect_completion.close();
+        self.effect_voice = None;
+        Ok(())
+    }
+
+    pub(super) fn pump_effect(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
+        if self.live_clock {
+            return Ok(());
+        }
+        let action = self.effect_completion.dispatch_one();
+        if action == DoneAction::Ignore {
+            return Ok(());
+        }
+        let Some(mut voice) = self.effect_voice else {
+            return Err(ErrorKind::HostUnavailable("effect playback metadata"));
+        };
+        let repeats = if self.effect_completion.infinite() {
+            0
+        } else {
+            self.effect_completion.remaining() as u16
+        };
+        match action {
+            DoneAction::ResetClose => self.stop_effect()?,
+            DoneAction::TryWrite => {
+                // A busy header is not automatically retried by this software device.
+                let accepted = !self.effect_completion.header_in_queue();
+                self.effect_completion.write_result(accepted);
+                if accepted {
+                    voice.started_ms = self.milliseconds;
+                }
+                voice.repeats = repeats;
+                self.effect_voice = Some(voice);
+            }
+            DoneAction::Ignore => return Ok(()),
+        }
+        host.audio_trace(&Trace {
+            location: voice.origin,
+            command: voice.command,
+            action: if action == DoneAction::ResetClose {
+                Action::End
+            } else {
+                Action::Repeat
+            },
+            source: Some(voice.source),
+            milliseconds: self.milliseconds,
+            repeats,
+            volume: self.volume,
+            fade_ms: 0,
+            available: true,
+            movie_volume: self.movie_volume,
+        });
+        Ok(())
+    }
+
+    /// The silent virtual host models a millisecond message pump during waits.
+    /// Live hosts dispatch through their own input and wait implementations.
+    pub(super) fn waited(&mut self, host: &mut impl Host) -> Result<(), ErrorKind> {
+        let target = self.clock_target(host);
+        if self.live_clock {
+            self.milliseconds = target;
+            return Ok(());
+        }
+        let mut dispatched = 0;
+        while self.milliseconds < target {
+            self.advance_to(host, self.milliseconds)?;
+            if self.effect_completion.pending_messages() != 0 {
+                if dispatched == 65536 {
+                    return Err(ErrorKind::Bounds("audio notification burst"));
+                }
+                self.pump_effect(host)?;
+                dispatched += 1;
+            }
+            let next = if self.effect_completion.pending_messages() != 0 {
+                self.milliseconds.saturating_add(1)
+            } else if self.effect_completion.header_in_queue() {
+                self.effect_voice.map_or(target, |v| {
+                    v.started_ms.saturating_add(v.info.duration_ms())
+                })
+            } else {
+                target
+            };
+            self.advance_to(
+                host,
+                next.min(target).max(self.milliseconds.saturating_add(1)),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn effect_elapsed(&self) -> Option<u64> {
+        if !self.effect_completion.logical_active() {
+            return None;
+        }
+        let voice = self.effect_voice?;
+        let current = if self.effect_completion.header_in_queue() {
+            (u128::from(self.milliseconds.saturating_sub(voice.started_ms))
+                * u128::from(voice.info.sample_rate)
+                / 1000)
+                .min(u128::from(voice.info.frames)) as u64
+        } else {
+            0
+        };
+        Some(
+            ((u128::from(self.effect_played_frames.saturating_add(current)) * 1000)
+                / u128::from(voice.info.sample_rate))
+            .min(u128::from(u64::MAX)) as u64,
+        )
     }
 
     fn trace(
@@ -362,7 +485,6 @@ impl Vm {
                             source,
                             info,
                             started_ms: self.audio.milliseconds,
-                            first_started_ms: self.audio.milliseconds,
                             repeats: self.audio.music_repeats.max(0) as u16,
                             origin: location,
                             command: opcode,
@@ -387,6 +509,9 @@ impl Vm {
                 };
                 source = Some(selected);
                 if opcode.bytes() != b"SM" {
+                    if !self.audio.live_clock {
+                        self.audio.stop_effect()?;
+                    }
                     self.audio.prepare(
                         host,
                         location,
@@ -402,11 +527,26 @@ impl Vm {
                 } else {
                     action = Action::Play;
                     let repeats = values[if opcode.bytes() == b"SQ" { 2 } else { 1 }];
+                    if !self.audio.live_clock
+                        && let Some(info) = info
+                    {
+                        if info.sample_rate == 0 || info.frames == 0 {
+                            return Err(ErrorKind::Bounds("effect source frames or rate"));
+                        }
+                        self.audio.effect_completion.prepare();
+                        self.audio.effect_completion.start(repeats);
+                        self.audio
+                            .effect_completion
+                            .enqueue_opened()
+                            .map_err(completion_error)?;
+                        self.audio.effect_device_open = true;
+                        self.audio.effect_completion.write_result(true);
+                        self.audio.effect_played_frames = 0;
+                    }
                     self.audio.effect_voice = info.map(|info| Voice {
                         source: selected,
                         info,
                         started_ms: self.audio.milliseconds,
-                        first_started_ms: self.audio.milliseconds,
                         repeats,
                         origin: location,
                         command: opcode,
@@ -480,9 +620,7 @@ impl Vm {
                 let elapsed = if let Some(live) = live {
                     live.effect_elapsed_ms
                 } else {
-                    self.audio
-                        .effect_voice
-                        .map(|voice| self.audio.milliseconds - voice.first_started_ms)
+                    self.audio.effect_elapsed()
                 };
                 self.memory
                     .write(reference(operands, 0)?, u16::from(elapsed.is_some()))?;
@@ -534,8 +672,12 @@ impl Vm {
                     self.audio
                         .trace(host, location, opcode, action, source, (fade_ms, true));
                     host.audio_wait(fade_ms)?;
-                    self.audio.synchronize(host)?;
-                    self.audio.effect_voice = None;
+                    self.audio.waited(host)?;
+                    if self.audio.live_clock {
+                        self.audio.effect_voice = None;
+                    } else {
+                        self.audio.stop_effect()?;
+                    }
                     action = Action::Stop;
                 }
             }
@@ -577,5 +719,12 @@ impl Vm {
         self.audio
             .trace(host, location, opcode, action, source, (fade_ms, available));
         Ok(false)
+    }
+}
+
+fn completion_error(error: crate::audio::Error) -> ErrorKind {
+    match error {
+        crate::audio::Error::Allocation(_) => ErrorKind::Allocation("effect completion queue"),
+        _ => ErrorKind::Bounds("effect completion queue"),
     }
 }

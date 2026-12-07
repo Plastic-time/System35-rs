@@ -45,6 +45,29 @@ struct Clock {
     baseline: u32,
 }
 
+#[derive(Clone, Copy)]
+struct AudioTime {
+    tick: u32,
+    milliseconds: u64,
+}
+
+impl AudioTime {
+    fn now(self, clock: &Clock) -> u64 {
+        self.milliseconds
+            .saturating_add(u64::from(clock.ticks().wrapping_sub(self.tick)))
+    }
+}
+
+fn pump_audio(
+    audio: &mut Option<crate::audio::Assets>,
+    milliseconds: u64,
+) -> std::result::Result<(), Error> {
+    if let Some(audio) = audio {
+        audio.pump(milliseconds).map_err(Error::Io)?;
+    }
+    Ok(())
+}
+
 impl Clock {
     fn ticks(&self) -> u32 {
         self.baseline
@@ -55,6 +78,8 @@ impl Clock {
 struct Input<'a> {
     window: &'a mut Window,
     clock: &'a Clock,
+    audio: &'a mut Option<crate::audio::Assets>,
+    audio_time: AudioTime,
 }
 impl system35_host::live::Window for Input<'_> {
     fn ticks(&self) -> u32 {
@@ -65,6 +90,9 @@ impl system35_host::live::Window for Input<'_> {
     }
     fn active(&self) -> bool {
         self.window.active()
+    }
+    fn audio_pump(&mut self) -> std::result::Result<(), Error> {
+        pump_audio(self.audio, self.audio_time.now(self.clock))
     }
     fn key(&self, mode: u16) -> u16 {
         self.window.key(mode)
@@ -95,8 +123,19 @@ fn poll_key(
     clock: &Clock,
     state: &mut KeyRepeat,
     repeat: bool,
+    audio: &mut Option<crate::audio::Assets>,
+    audio_time: AudioTime,
 ) -> std::result::Result<u16, Error> {
-    system35_host::live::poll_key(&mut Input { window, clock }, state, repeat)
+    system35_host::live::poll_key(
+        &mut Input {
+            window,
+            clock,
+            audio,
+            audio_time,
+        },
+        state,
+        repeat,
+    )
 }
 
 /// All presentation and waits stay on the thread which owns the HWND.
@@ -105,6 +144,8 @@ struct Driver<'a> {
     clock: &'a Clock,
     shown: &'a mut Option<Frame>,
     keys: &'a mut KeyRepeat,
+    audio: &'a mut Option<crate::audio::Assets>,
+    audio_time: AudioTime,
 }
 
 impl Driver<'_> {
@@ -113,6 +154,8 @@ impl Driver<'_> {
             &mut Input {
                 window: self.window,
                 clock: self.clock,
+                audio: self.audio,
+                audio_time: self.audio_time,
             },
             self.keys,
             deadline,
@@ -126,7 +169,14 @@ impl AnimationHost for Driver<'_> {
         self.clock.ticks()
     }
     fn input(&mut self) -> std::result::Result<u16, Error> {
-        poll_key(self.window, self.clock, self.keys, false)
+        poll_key(
+            self.window,
+            self.clock,
+            self.keys,
+            false,
+            self.audio,
+            self.audio_time,
+        )
     }
     fn present(&mut self, frame: &Frame) -> std::result::Result<(), Error> {
         self.window.present(frame).map_err(platform)?;
@@ -157,6 +207,7 @@ struct PlayHost {
     environment: TextHost,
     window: Window,
     clock: Clock,
+    audio_time: AudioTime,
     scene: Scene,
     images: ArchiveSet<File>,
     shown: Option<Frame>,
@@ -218,6 +269,8 @@ impl PlayHost {
         let result = Driver {
             window: &mut self.window,
             clock: &self.clock,
+            audio: &mut self.environment.audio,
+            audio_time: self.audio_time,
             shown: &mut self.shown,
             keys: &mut self.keys,
         }
@@ -230,6 +283,13 @@ impl PlayHost {
             return Err(ErrorKind::HostUnavailable("window closed"));
         }
         let (rect, row) = self.scene.menu_geometry();
+        if row > 0 {
+            let result = pump_audio(
+                &mut self.environment.audio,
+                self.audio_time.now(&self.clock),
+            );
+            self.effect(result)?;
+        }
         let viewport = self.scene.viewport();
         let count = self
             .menu
@@ -258,6 +318,8 @@ impl PlayHost {
             &Input {
                 window: &mut self.window,
                 clock: &self.clock,
+                audio: &mut self.environment.audio,
+                audio_time: self.audio_time,
             },
             menu,
         );
@@ -273,6 +335,14 @@ impl PlayHost {
 }
 
 impl Host for PlayHost {
+    fn audio_pump(&mut self, _: Location, milliseconds: u64) -> std::result::Result<(), ErrorKind> {
+        self.audio_time = AudioTime {
+            tick: self.clock.ticks(),
+            milliseconds,
+        };
+        let result = pump_audio(&mut self.environment.audio, milliseconds);
+        self.effect(result)
+    }
     fn audio_prepare(
         &mut self,
         trace: &system35_core::vm::audio::Trace,
@@ -295,20 +365,22 @@ impl Host for PlayHost {
         audio
             .status()
             .map(|status| {
-                status.map(|snapshot| LiveStatus {
-                    music: snapshot.music.and_then(|voice| match voice.source {
-                        Source::Cd(physical_track) => Some(MusicStatus {
-                            physical_track,
-                            position_75hz: ((u128::from(voice.position_frames) * 75)
-                                / u128::from(voice.sample_rate.max(1)))
-                            .min(u128::from(u64::MAX))
-                                as u64,
-                            remaining_repeats: voice.remaining_repeats,
+                Some(
+                    status.map_or_else(LiveStatus::default, |snapshot| LiveStatus {
+                        music: snapshot.music.and_then(|voice| match voice.source {
+                            Source::Cd(physical_track) => Some(MusicStatus {
+                                physical_track,
+                                position_75hz: ((u128::from(voice.position_frames) * 75)
+                                    / u128::from(voice.sample_rate.max(1)))
+                                .min(u128::from(u64::MAX))
+                                    as u64,
+                                remaining_repeats: voice.remaining_repeats,
+                            }),
+                            _ => None,
                         }),
-                        _ => None,
+                        effect_elapsed_ms: snapshot.effect.map(|voice| voice.elapsed_ms()),
                     }),
-                    effect_elapsed_ms: snapshot.effect.map(|voice| voice.elapsed_ms()),
-                })
+                )
             })
             .map_err(|error| {
                 eprintln!("audio: {error}");
@@ -318,6 +390,11 @@ impl Host for PlayHost {
     fn audio_wait(&mut self, milliseconds: u32) -> std::result::Result<(), ErrorKind> {
         let started = self.clock.ticks();
         while self.clock.ticks().wrapping_sub(started) < milliseconds {
+            let result = pump_audio(
+                &mut self.environment.audio,
+                self.audio_time.now(&self.clock),
+            );
+            self.effect(result)?;
             let result = self.window.pump().map_err(platform).and_then(|pump| {
                 if pump.open {
                     Ok(())
@@ -350,7 +427,14 @@ impl Host for PlayHost {
             self.scene.wait_marker(&self.marker);
             self.present()?;
             loop {
-                let result = poll_key(&mut self.window, &self.clock, &mut self.keys, true);
+                let result = poll_key(
+                    &mut self.window,
+                    &self.clock,
+                    &mut self.keys,
+                    true,
+                    &mut self.environment.audio,
+                    self.audio_time,
+                );
                 if self.effect(result)? != 0 {
                     break;
                 }
@@ -382,6 +466,8 @@ impl Host for PlayHost {
             let mut driver = Driver {
                 window: &mut self.window,
                 clock: &self.clock,
+                audio: &mut self.environment.audio,
+                audio_time: self.audio_time,
                 shown: &mut self.shown,
                 keys: &mut self.keys,
             };
@@ -440,6 +526,8 @@ impl Host for PlayHost {
             &mut Input {
                 window: &mut self.window,
                 clock: &self.clock,
+                audio: &mut self.environment.audio,
+                audio_time: self.audio_time,
             },
             &mut menu,
         );
@@ -482,6 +570,8 @@ impl Host for PlayHost {
             &mut Input {
                 window: &mut self.window,
                 clock: &self.clock,
+                audio: &mut self.environment.audio,
+                audio_time: self.audio_time,
             },
             frames,
             self.break_wait,
@@ -562,6 +652,8 @@ impl Host for PlayHost {
             &mut Input {
                 window: &mut self.window,
                 clock: &self.clock,
+                audio: &mut self.environment.audio,
+                audio_time: self.audio_time,
             },
             &mut self.keys,
             mode,
@@ -685,10 +777,15 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     }
     let mut scene = Scene::new()?;
     scene.set_font(font.unwrap_or("MS PGothic"))?;
+    let audio_time = AudioTime {
+        tick: clock.ticks(),
+        milliseconds: 0,
+    };
     let mut host = PlayHost {
         environment,
         window,
         clock,
+        audio_time,
         scene,
         images,
         shown: None,

@@ -65,6 +65,10 @@ pub struct Pump {
 pub trait Window {
     fn ticks(&self) -> u32;
     fn pump(&mut self) -> Result<Pump, Error>;
+    /// One native Peek/Dispatch boundary, separate from UI responsiveness.
+    fn audio_pump(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
     fn active(&self) -> bool;
     fn key(&self, mode: u16) -> u16;
     fn idle(&mut self);
@@ -93,10 +97,12 @@ pub fn poll_key(
         }
     }
     pump(window)?;
+    window.audio_pump()?;
     let mut mask = window.key(1);
     if mask == 16 {
         loop {
             pump(window)?;
+            window.audio_pump()?;
             let pressed = window.key(6) & 48;
             if pressed == 48 {
                 mask = 48;
@@ -158,8 +164,10 @@ pub fn y3(window: &mut impl Window, frames: u16, interrupt: bool) -> Result<u16,
     let mut input = 0;
     while window.ticks() < deadline {
         if pump(window)?.wait_exit {
+            window.audio_pump()?;
             break;
         }
+        window.audio_pump()?;
         input |= (window.key(3) | window.key(2)) & 48;
         if interrupt && input != 0 {
             break;
@@ -261,6 +269,7 @@ mod tests {
         current: Sample,
         samples: VecDeque<Sample>,
         polls: u32,
+        audio_polls: u32,
         cursor: Option<(i32, i32)>,
         moves: Vec<(i32, i32)>,
         pointer: [u16; 3],
@@ -272,6 +281,7 @@ mod tests {
                 current: Sample::default(),
                 samples: samples.into_iter().collect(),
                 polls: 0,
+                audio_polls: 0,
                 cursor: None,
                 moves: Vec::new(),
                 pointer: [0; 3],
@@ -279,6 +289,10 @@ mod tests {
         }
     }
     impl Window for Fake {
+        fn audio_pump(&mut self) -> Result<(), Error> {
+            self.audio_polls += 1;
+            Ok(())
+        }
         fn ticks(&self) -> u32 {
             self.now
         }
@@ -467,5 +481,57 @@ mod tests {
             );
             assert_eq!(window.polls, 0);
         }
+    }
+
+    #[test]
+    fn repeat_busy_wait_keeps_the_ui_responsive_without_dispatching_audio() {
+        let mut window = Fake::new([]);
+        window.current.keys = 1;
+        let mut state = KeyRepeat::default();
+        assert_eq!(state.before_poll(true, 0), None);
+        state.sampled(1);
+        assert_eq!(poll_key(&mut window, &mut state, true).unwrap(), 1);
+        assert_eq!(window.now, 333);
+        assert_eq!(window.polls, 334);
+        assert_eq!(window.audio_polls, 1);
+    }
+
+    #[test]
+    fn timed_busy_waits_and_cursor_motion_do_not_dispatch_audio() {
+        let mut window = Fake::new([]);
+        until(&mut window, &mut KeyRepeat::default(), 10, false).unwrap();
+        assert_eq!(window.polls, 10);
+        assert_eq!(window.audio_polls, 0);
+        enter_menu(&mut window, &mut outside_menu()).unwrap();
+        assert_eq!(window.audio_polls, 0);
+    }
+
+    #[test]
+    fn y3_and_confirm_release_dispatch_once_per_native_poll() {
+        let mut window = Fake::new([]);
+        y3(&mut window, 1, false).unwrap();
+        assert_eq!((window.polls, window.audio_polls), (16, 16));
+        let mut window = Fake::new([
+            Sample {
+                keys: 16,
+                ..Sample::default()
+            },
+            Sample {
+                keys: 16,
+                ..Sample::default()
+            },
+            Sample::default(),
+        ]);
+        assert_eq!(
+            poll_key(&mut window, &mut KeyRepeat::default(), false).unwrap(),
+            16
+        );
+        assert_eq!((window.polls, window.audio_polls), (3, 3));
+        let mut window = Fake::new([Sample {
+            exit: true,
+            ..Sample::default()
+        }]);
+        y3(&mut window, 1, false).unwrap();
+        assert_eq!((window.polls, window.audio_polls), (1, 1));
     }
 }
