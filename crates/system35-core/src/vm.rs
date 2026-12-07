@@ -1,5 +1,6 @@
 //! Incremental execution of decoded S350 pages. See `docs/formats/vm.md`.
 
+pub mod audio;
 mod memory;
 mod save;
 mod text;
@@ -126,6 +127,22 @@ pub trait Host {
     /// Such polls are progress boundaries for the silent-loop budget.
     fn live_input(&self) -> bool {
         false
+    }
+    /// Metadata for a virtual audio source. No physical device is opened.
+    fn audio_source(&mut self, _: audio::Source) -> Result<Option<audio::SourceInfo>, ErrorKind> {
+        Ok(None)
+    }
+    fn audio_trace(&mut self, _: &audio::Trace) {}
+    fn audio_status(&mut self) -> Result<Option<audio::LiveStatus>, ErrorKind> {
+        Ok(None)
+    }
+    fn audio_wait(&mut self, milliseconds: u32) -> Result<(), ErrorKind> {
+        self.advance(milliseconds);
+        Ok(())
+    }
+    /// Capabilities of the host's software PCM output, without querying a device.
+    fn audio_capabilities(&mut self) -> audio::Capabilities {
+        audio::Capabilities::default()
     }
 }
 
@@ -259,6 +276,7 @@ pub struct Vm {
     menu_closed: bool,
     image_counter: Option<u16>,
     trace: Option<Trace>,
+    audio: audio::State,
 }
 
 impl Vm {
@@ -290,6 +308,7 @@ impl Vm {
             menu_closed: false,
             image_counter: None,
             trace: None,
+            audio: audio::State::default(),
         })
     }
 
@@ -312,6 +331,9 @@ impl Vm {
     }
     pub fn last_instruction(&self) -> Option<Trace> {
         self.trace
+    }
+    pub fn audio(&self) -> &audio::State {
+        &self.audio
     }
 
     /// Finish a choice's host effects without executing the next instruction.
@@ -363,6 +385,7 @@ impl Vm {
         host: &mut impl Host,
     ) -> Result<Event, Error> {
         self.trace = None;
+        self.audio.synchronize(host);
         let location = Location {
             page: self.page,
             offset: self.offset.unwrap_or(page.header.header_size),
@@ -914,12 +937,16 @@ impl Vm {
                 host.command(opcode, &[], None);
                 return self.graphic(host, opcode, &[], None);
             }
-            b"MT" | b"MV" | b"WW" | b"WV" | b"CC" | b"CF" | b"CS" | b"J\0" | b"G\0" | b"PC"
-            | b"CB" | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES"
-            | b"PF\0" | b"PF\x01" | b"PF\x02" | b"PF\x03" | b"PW\0" | b"PW\x01" | b"PW\x02"
-            | b"PW\x03" | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"SS" | b"G\x01" | b"SP"
-            | b"ZG" | b"ZC" | b"ZM" | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02"
-            | b"B\x03" | b"B\x04" | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
+            b"SS" | b"SP" | b"SQ" | b"SR" | b"SW" | b"SM" | b"SL" | b"SC" | b"SA" | b"SF"
+            | b"SI" | b"SO" | b"ST" | b"SU" | b"SV" | b"MV" => {
+                return self.audio_command(host, opcode, operands);
+            }
+            b"MT" | b"WW" | b"WV" | b"CC" | b"CF" | b"CS" | b"J\0" | b"G\0" | b"PC" | b"CB"
+            | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES" | b"PF\0"
+            | b"PF\x01" | b"PF\x02" | b"PF\x03" | b"PW\0" | b"PW\x01" | b"PW\x02" | b"PW\x03"
+            | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"G\x01" | b"ZG" | b"ZC" | b"ZM"
+            | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02" | b"B\x03" | b"B\x04"
+            | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
                 let mut values = [0; 16];
                 let mut count = 0;
                 let mut text = None;
