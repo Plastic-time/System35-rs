@@ -237,17 +237,38 @@ measurements are environment-dependent, not fixed defaults or a claim
 of equivalent benchmark execution cost.
 
 See [window/input semantics](../formats/desktop.md) and
-[drawing/wait timing](../formats/time.md). Audio, persistent saves,
+[drawing/wait timing](../formats/time.md). Persistent saves,
 application menus and settings remain incomplete.
+
+## Audio
+
+Both Japanese sets share 51 PCM effects: 48 mono 22050-Hz 8-bit files and
+three mono 22050-Hz 16-bit files. All 51 decode, with zero failures and
+2,139,018 PCM bytes. SHA-256 over each one-based link as LE32 followed by
+its PCM is `c04d824ebba0faf9269874996d21bc173a40359267f5d73c5a5219e258d443e8`.
+
+The silent original-runtime span through the first turn contains 18 sound
+commands: one MV, nine SP and eight SS. Its nine waveOutWrite payloads
+total 615,684 bytes. Decoded effect buffers match each payload byte for
+byte. The four changed nonzero music requests select physical CD tracks
+28, 3, 2 and 2. The two sets have the same command and PCM sequences.
+The disc reader finds the distribution's CUE and all 28 audio tracks.
+
+The headless audio regression pins 32 events, including virtual completion
+notifications, with SHA-256
+`3dcb2c1856eb9bb1ae247c94a072cce8ffa9174b5bfe3b250b8dc5c40ef94095`.
+This is a deterministic VM clock fingerprint, not an endpoint recording
+or a claim that independent real-time runs have equal timestamps.
+See [audio sources, commands and output](../formats/audio.md).
 
 ## Not tested
 
 - Scenario paths beyond the two documented menus; executing the changed
   JP-update page 50; other graphical pointer screens; rendering outside
   the twelve headless checkpoints,
-  audio, complete menus, persistent saves/settings and a playthrough.
+  endpoint audio, complete menus, persistent saves/settings and a playthrough.
 - Other native runtime builds, titles, footer signatures or packing variants.
-- Other image formats/depths, RIFF content semantics and SCO command effects outside the documented
+- Other image formats/depths and SCO command effects outside the documented
   VM subset. M1 decoding alone does not establish execution behavior.
 - Native Linux execution, Unix symlink behavior, resource-exhaustion failure
   injection, whole-extraction rollback, and archives larger than 4 GiB.

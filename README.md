@@ -7,11 +7,14 @@ with 鬼畜王ランス (Kichikuou Rance, 1996).
 
 **Status:** M3 graphics done. Windows `play` opens a
 resizable window with mouse input, timed palette fades, reveals and waits.
+Audio work adds WAV effects and music from a player's disc image or numbered
+ripped tracks, discovered automatically. Running without arguments starts
+the game in the current folder or beside the executable.
 The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
 scenarios in the terminal. Both Japanese sets reach the first menu and one
 subsequent turn. `render` writes indexed PNG frames with native GDI text.
 Twelve stable opening/menu/map frames match the original pixel for pixel.
-Audio, persistent saves, settings and a complete playthrough remain incomplete.
+Persistent saves, settings and a complete playthrough remain incomplete.
 See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
@@ -22,8 +25,8 @@ at a copy of the game you own.
 | Crate | Role |
 |---|---|
 | `system35-core` | ALD archives, SCO scenarios, PMS decoding and VM. Standard library only. |
-| `system35-host` | Indexed surfaces, palettes, software drawing, GDI text and PNG. |
-| `system35-desktop` | Windows presentation, resizing and local input. |
+| `system35-host` | Software drawing, GDI text, PNG, music sources and software audio mixing. |
+| `system35-desktop` | Windows presentation, local input and waveOut output. |
 | `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render, play. |
 
 The desktop dependency is optional; headless builds use `--no-default-features`.
@@ -34,7 +37,7 @@ The desktop dependency is optional; headless builds use `--no-default-features`.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
-5. **M4 audio**: WAV effects, music tracks, MIDI.
+5. **M4 audio (in progress)**: PCM effects, CD tracks, ripped music and software mixing.
 6. **M5 saves, menus, settings.**
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
 

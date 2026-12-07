@@ -19,3 +19,4 @@ header separately; the current Japanese disc and update use `S350`.
 - [Indexed graphics](graphics.md): surfaces, drawing, fades, windows and text.
 - [Desktop window and input](desktop.md): class, presentation, resizing and input polls.
 - [Drawing and wait timing](time.md): PF/PW steps, CE intermediate copies, Y3 and timers.
+- [Audio](audio.md): PCM effects, CD tracks, sound commands, discovery and software output.

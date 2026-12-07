@@ -28,7 +28,8 @@ native cancel result: clear the menu and continue after `]`.
 |---|---|
 | `--choices N,...` | Comma-separated positive option numbers or `cancel`. |
 | `--max-lines N` | Stop after N messages; option labels do not count. Zero executes nothing. |
-| `--trace` | Write instruction locations, raw message/option bytes and offscreen draws to stderr. |
+| `--trace` | Write instruction locations, raw message/option bytes, offscreen draws and audio events to stderr. |
+| `--music PATH` | Override automatic music discovery with a CUE sheet or numbered-track directory. |
 | `--seed N` | Unsigned 32-bit native RNG starting state. Default 1; zero is preserved. |
 | `--clock-baseline N` | Unsigned 32-bit virtual tick baseline. Default 0. |
 | `--step-limit N` | Positive instruction limit since the last visible message or choice. Default 1,000,000. |
@@ -53,7 +54,7 @@ Desktop answers default to 640×480×32 on every platform. Use
 
 See [VM semantics and substitutions](formats/vm.md) and the
 [tested game paths](games/kichikuou-rance.md). `run` itself draws nothing; see
-[play in a window](#play-in-a-window). Audio, application menus, persistent
+[play in a window](#play-in-a-window). Application menus, persistent
 saves and a full playthrough are incomplete.
 
 ## Render indexed frames
@@ -123,7 +124,8 @@ system35 play <game-data-dir> --font "MS PGothic" --seed 1
 system35 play <game-data-dir> --runtime <SYSTEM35.EXE>
 ```
 
-`play` requires Windows and the complete G and S ALD sets. It presents the
+`play` requires Windows and the complete G and S ALD sets; W volumes supply
+effects. It presents the
 viewport in a resizable window, initially at 1:1 size. Resizing uses the
 original's nearest-color stretch independently in each direction.
 The title screen accepts mouse clicks. On the strategy map, right-click
@@ -157,9 +159,25 @@ The checkpoint syntax matches `render`. The PNG contains the logical
 displayed viewport, including the current menu highlight. The window
 keeps displaying it until closed. Output paths follow `render`'s existing
 file and failure-cleanup rules. `--trace` prints numeric input, drawing
-and checkpoint boundaries to stderr.
+and checkpoint boundaries and audio events to stderr. `render --trace` also
+reports its silent audio state.
+
+Music is found automatically in the game folder and nearby distribution
+folders. Supported layouts are a BINARY CUE plus `.img`/`.bin`, or a folder
+of numbered WAV, FLAC, Ogg Vorbis or MP3 tracks. `Track02.wav` means physical
+CD track 2. `--music <cue-or-directory>` overrides discovery. Missing music
+leaves effects available and prints one notice. See [audio sources and
+commands](formats/audio.md) for search order, numbering and limits.
+
+With no arguments, the executable starts `play` from the current game
+directory or its own directory. It also recognizes `GAMEDATA` and
+`data-track/GAMEDATA`. For a copy placed beside game files, use the name
+`System35-rs.exe`: the original `SYSTEM35.EXE` supplies the wait-marker
+resource and remains a separate file. Starting from the distribution root
+also works without moving any game file.
 
 The desktop dependency is optional. A headless CLI build uses
 `cargo build -p system35-cli --no-default-features`; it has no dependency
-on `system35-desktop`. Audio, persistent saves, settings and the native
+on `system35-desktop`. `run` and `render` never create audio output.
+Persistent saves, settings and the native
 application menu remain incomplete.

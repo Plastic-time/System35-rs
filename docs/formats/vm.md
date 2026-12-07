@@ -166,12 +166,12 @@ implemented scenario control flow.
 | `Y3` | `0x41E0CC` calls `0x42453D`; waits in 60-Hz units and returns input bits to v0. Values 10000/10001 select input-break behavior. | Normal waits advance virtual time immediately and return v0=0, the native no-key result. Mode changes are ignored. |
 | `Y4` | `0x42461B`: signed Schrage division with 16807, 2836 and 127773; add 2147483647 when the difference is nonpositive. Result is trunc(state*upper/2147483647+1), narrowed to u16. | `--seed` defaults to 1; native seeds from GetTickCount. Seed 0 or 2147483647 retains state 2147483647 and can return upper+1, including wrap to zero. Six native seed sequences, 42 calls, match results and states. |
 | `A`, `Y1` | `0x42162B`, `0x42175A`, `0x41E0CC`. | Acknowledge immediately and reset the text cursor. No pixels are cleared. |
-| `MT`, `MV` | `0x41DC41`, `0x41DCF7`. | Consume title/volume arguments; no window or audio effect. |
+| `MT`, `MV` | `0x41DC41`, `0x41DCF7`. | The text host consumes MT without a window. MV retains its word separately from effect gain; no inspected consumer was found. |
 | `WW`, `WV`, `B1..4` | `0x4246B0`, `0x41B8C0`. | Retain message geometry and viewport; omit surface allocation, borders and choice-window pixels. |
 | `CB`, `CC`, `CD`, `CE`, `CF`, `CL`, `CM`, `CP`, `CS` | C dispatcher `0x41BD8E`; individual handlers in the SCO opcode table. CE stores its helper result in v0 at `0x41C018`. | Evaluate arguments; omit graphics effects. CE writes v0=0, the completed result. |
 | `EC`, `EE`, `EG`, `ES` | `0x41C260`. | Evaluate dynamic argument shapes; omit graphics effects. |
 | `J0..4`, `G0..1`, `PF0..3`, `PW0..3`, `PC` | `0x41CDB5`, `0x41B192`, `0x41D0C6`, `0x41D1FB`, `0x41D3DF`. | Evaluate drawing/palette/fade arguments; omit device effects. PF0..3 and PW0..3 write v0=0, the uninterrupted fade result. |
-| `SP`, `SS` | `0x414C42`, `0x414F4B`. | Evaluate audio arguments; omit playback. |
+| `SP`, `SS` and the other S audio commands | `0x414C42`, `0x414F4B`; [full table](audio.md#commands). | Maintain one effect and one music voice, loop/volume/query state and audio events. Text and render hosts use silent virtual time; only play creates output. |
 | `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`. | Keep text font/spacing where used; omit colors, diagnostics and rasterization. Fast text conversion still applies. |
 | `ZG` | `0x4233B0` stores a reference, not an input binding. After a successful G entry lookup, `0x42373D` increments word `[base + image_id]` through `0x423D2D`. | Retain the binding. A graphics host reports successful loads; the text-only host does not load images. |
 | `QD` | `0x423080`, variable writer `0x41A5C3`, strings `0x41DE18`, arrays `0x423DED`. | Snapshot the VM's variable, descriptor, array and string banks in a run-local slot before writing v0=1. No disk access. Full checkpoint loading remains incomplete. |
