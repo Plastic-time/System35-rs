@@ -2,61 +2,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Prefer the current game directory, then the directory beside the executable.
-/// The distribution's data-track layout is recognized without walking a drive.
+/// Each may hold the game files itself or in the disc's `GAMEDATA` folder.
 pub fn data_directory(current: &Path, executable: &Path) -> crate::Result<PathBuf> {
     let beside = executable
         .parent()
         .ok_or("executable has no parent directory")?;
     for base in [current, beside] {
-        for path in [
-            base.to_path_buf(),
-            base.join("GAMEDATA"),
-            base.join("data-track").join("GAMEDATA"),
-        ] {
-            if has_scenarios(&path)? {
+        for path in [base.to_path_buf(), base.join("GAMEDATA")] {
+            if has_scenarios(&path) {
                 return Ok(path);
             }
         }
     }
-    Err("no scenario ALD found; start in the game or free-distribution folder, or place this executable beside the game files".into())
+    Err("no scenario ALD found; put this executable in the game folder, or beside the disc's GAMEDATA folder".into())
 }
 
-fn has_scenarios(path: &Path) -> crate::Result<bool> {
-    let entries = match fs::read_dir(path) {
-        Ok(entries) => entries,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(false);
-        }
-        Err(error) => return Err(error.into()),
+/// A folder that cannot be listed is not the game folder; the search goes on.
+fn has_scenarios(path: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
     };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        if !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("ald"))
-        {
-            continue;
-        }
-        let Some(stem) = path.file_stem().map(|stem| stem.as_encoded_bytes()) else {
-            continue;
-        };
-        if stem.len() >= 2
-            && stem[stem.len() - 2].eq_ignore_ascii_case(&b'S')
-            && stem[stem.len() - 1].is_ascii_alphabetic()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_file())
+            && crate::input::is_volume(&entry.path(), b'S')
+    })
 }
 
 #[cfg(test)]
@@ -109,20 +78,16 @@ mod tests {
     }
 
     #[test]
-    fn finds_data_beside_the_executable_or_in_the_distribution() {
+    fn finds_data_beside_the_executable_or_in_a_gamedata_folder() {
         let directory = Directory::new();
         let beside = directory.game("beside");
         assert_eq!(
             data_directory(&directory.0, &beside.join("system35.exe")).unwrap(),
             beside
         );
-        let data = directory.game("distribution/data-track/GAMEDATA");
+        let data = directory.game("disc/GAMEDATA");
         assert_eq!(
-            data_directory(
-                &directory.0.join("distribution"),
-                &beside.join("system35.exe")
-            )
-            .unwrap(),
+            data_directory(&directory.0.join("disc"), &beside.join("system35.exe")).unwrap(),
             data
         );
     }

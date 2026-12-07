@@ -84,6 +84,23 @@ pub fn game_set(directory: &Path, resource: u8) -> crate::Result<ArchiveSet<File
     })
 }
 
+/// `<name><resource><volume>.ALD`, such as `GameSA.ALD` for scenario volume A.
+pub fn is_volume(path: &Path, resource: u8) -> bool {
+    if !path
+        .extension()
+        .is_some_and(|value| value.eq_ignore_ascii_case("ald"))
+    {
+        return false;
+    }
+    let Some(stem) = path.file_stem() else {
+        return false;
+    };
+    let bytes = stem.as_encoded_bytes();
+    bytes.len() >= 2
+        && bytes[bytes.len() - 2].eq_ignore_ascii_case(&resource)
+        && bytes[bytes.len() - 1].is_ascii_alphabetic()
+}
+
 pub fn optional_game_set(
     directory: &Path,
     resource: u8,
@@ -92,21 +109,7 @@ pub fn optional_game_set(
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
-        if !entry.file_type()?.is_file()
-            || !path
-                .extension()
-                .is_some_and(|value| value.eq_ignore_ascii_case("ald"))
-        {
-            continue;
-        }
-        let Some(stem) = path.file_stem() else {
-            continue;
-        };
-        let bytes = stem.as_encoded_bytes();
-        if bytes.len() >= 2
-            && bytes[bytes.len() - 2].eq_ignore_ascii_case(&resource)
-            && bytes[bytes.len() - 1].is_ascii_alphabetic()
-        {
+        if entry.file_type()?.is_file() && is_volume(&path, resource) {
             inputs.push(path.into_os_string());
         }
     }

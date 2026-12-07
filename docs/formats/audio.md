@@ -137,27 +137,42 @@ own sources. Only `play` creates output. No mounted drive or external
 program is needed.
 
 1. Inspect the canonical game directory, then at most three parent
-   directories. A `free-distribution*` or `free distribution*` directory
-   is included and ends the parent search.
+   directories.
 2. Within each root, visit child directories breadth-first through depth
    two. Sort names case-insensitively, then by their native names. Skip
    symbolic links. Do not enter drive roots or collection/system folders
    named Games, Galgame, Users, home, Desktop, Documents, Downloads,
    Program Files, Program Files (x86), tmp or temp.
 3. Prefer a valid CUE with its `.img`/`.bin` over numbered ripped tracks.
-   Reject multiple sources of the selected kind. Ripped-track conflicts
-   matter only when there is no valid CUE.
+   Among sources of the selected kind, use the first found, which is the
+   nearest to the game, and report the others in a notice.
 4. For ripped `.wav`, `.flac`, `.ogg` and `.mp3` files, the final ASCII
    decimal run in the filename stem is the physical track, 1..99.
-   `Track02.wav` and `kichiku_02.mp3` both mean physical track 2. Track 1
-   is not music. Do not add another offset to filenames.
+   `Track02.wav` and `kichiku_02.mp3` both mean physical track 2. A version
+   suffix is not a track: `kichiku_05_v2` is track 5 and `theme_v3` has no
+   track. A stem that does not end in digits may start with one or two
+   digits and a separator, as in `02 - Opening`. Track 1 is not music. Do
+   not add another offset to filenames.
+5. When one directory holds a track in several formats, the lossless file
+   wins in the order WAV, FLAC, Ogg Vorbis, MP3. Two files of one format
+   for one track are reported, and the first in name order is used.
 
 `--music <cue-or-directory>` overrides discovery. A CUE's image paths
-must stay below its directory. A missing image is skipped during automatic
-search and is an error for an explicit CUE override. If nothing is found,
-execution continues with effects, and one notice lists the searched
-directories and accepted layouts. Search is bounded to 128 directories
-and 2048 entries per directory.
+must stay below its directory. A directory search never fails. A CUE with
+a missing image or an unsupported layout is skipped silently. An invalid
+sheet, an unreadable directory or a directory with more than 2048 entries
+is skipped with a notice. The search stops after 128 directories and
+keeps what it found. Only an explicit CUE file override reports its own error.
+A CUE sheet that is not UTF-8 is read when its FILE names are ASCII, since
+cue directives are ASCII; a non-ASCII image name in another encoding is
+unsupported rather than guessed. If nothing is found, execution continues
+with effects, and one notice lists the searched directories and accepted
+layouts.
+
+During play, a track that cannot be read, decoded or played (for example
+more than two channels) stays silent with one notice per track, like a
+damaged CD track. An output device failure stops live sound with one
+notice; the game continues without sound.
 
 ## Software output and traces
 

@@ -162,19 +162,33 @@ file and failure-cleanup rules. `--trace` prints numeric input, drawing
 and checkpoint boundaries and audio events to stderr. `render --trace` also
 reports its silent audio state.
 
-Music is found automatically in the game folder and nearby distribution
+Music is found automatically in the game folder and up to three parent
 folders. Supported layouts are a BINARY CUE plus `.img`/`.bin`, or a folder
 of numbered WAV, FLAC, Ogg Vorbis or MP3 tracks. `Track02.wav` means physical
-CD track 2. `--music <cue-or-directory>` overrides discovery. Missing music
-leaves effects available and prints one notice. See [audio sources and
-commands](formats/audio.md) for search order, numbering and limits.
+CD track 2. `--music <cue-or-directory>` overrides discovery. Missing or
+unusable music never stops the game: effects stay available and a notice
+names what was skipped. See [audio sources and commands](formats/audio.md)
+for search order, numbering and limits.
 
-With no arguments, the executable starts `play` from the current game
-directory or its own directory. It also recognizes `GAMEDATA` and
-`data-track/GAMEDATA`. For a copy placed beside game files, use the name
-`System35-rs.exe`: the original `SYSTEM35.EXE` supplies the wait-marker
-resource and remains a separate file. Starting from the distribution root
-also works without moving any game file.
+With no arguments, the executable starts `play` from the current directory
+or its own directory, or from a `GAMEDATA` folder in either. The game files
+are the disc's `GAMEDATA` folder (scenario, graphics and sound ALD volumes
+and `SYSTEM35.EXE`). With a disc image, copy that folder beside the `.cue`
+file and put `System35-rs.exe` there too:
+
+```text
+Game/
+  DISC.cue
+  DISC.img
+  GAMEDATA/
+  System35-rs.exe
+```
+
+Double-clicking `System35-rs.exe` then finds the game in `GAMEDATA` and the
+music in `DISC.cue`. Use the name `System35-rs.exe` beside the original
+files: the original `SYSTEM35.EXE` supplies the wait-marker resource and
+remains a separate file. The engine does not yet read game files from the
+image's data track, so that folder must be copied once.
 
 The desktop dependency is optional. A headless CLI build uses
 `cargo build -p system35-cli --no-default-features`; it has no dependency
