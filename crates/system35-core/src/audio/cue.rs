@@ -191,20 +191,21 @@ impl CueSheet {
             return Err(Error::Malformed("cue has no tracks"));
         }
         for (position, track) in sheet.tracks.iter().enumerate() {
-            let start = track
+            track
                 .index(1)
                 .ok_or(Error::Malformed("cue track has no INDEX 01"))?;
             if let Some(previous) = position
                 .checked_sub(1)
                 .and_then(|index| sheet.tracks.get(index))
                 && previous.file_index == track.file_index
-                && (previous
-                    .indices
-                    .last()
-                    .is_some_and(|index| index.sector > start)
-                    || track
-                        .index(0)
-                        .is_some_and(|index| previous.index(1).is_some_and(|old| old > index)))
+                // Every index of a track, INDEX 00 included, follows every
+                // index of the track before it in the same file.
+                && previous.indices.last().is_some_and(|last| {
+                    track
+                        .indices
+                        .first()
+                        .is_some_and(|first| last.sector > first.sector)
+                })
             {
                 return Err(Error::Malformed("cue track times move backwards"));
             }
