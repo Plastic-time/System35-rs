@@ -24,7 +24,14 @@ pub fn data_directory(current: &Path, executable: &Path) -> crate::Result<PathBu
 fn has_scenarios(path: &Path) -> crate::Result<bool> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
         Err(error) => return Err(error.into()),
     };
     for entry in entries {
@@ -125,5 +132,16 @@ mod tests {
         let directory = Directory::new();
         fs::write(directory.0.join("exampleWA.ALD"), []).unwrap();
         assert!(data_directory(&directory.0, &directory.0.join("system35.exe")).is_err());
+    }
+
+    #[test]
+    fn a_non_directory_candidate_does_not_hide_the_game_beside_the_executable() {
+        let directory = Directory::new();
+        fs::write(directory.0.join("GAMEDATA"), []).unwrap();
+        let beside = directory.game("beside");
+        assert_eq!(
+            data_directory(&directory.0, &beside.join("system35.exe")).unwrap(),
+            beside
+        );
     }
 }
