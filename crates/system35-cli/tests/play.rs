@@ -165,10 +165,14 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
         .map(|p| fs::read(p).unwrap())
         .collect();
     pcm.sort_by_key(Vec::len);
-    assert_eq!(pcm.len(), 2);
+    // The one-sector CD track loops while the quit question is open. Its
+    // submission count depends on scheduling; every submitted copy must match.
+    assert!(pcm.len() >= 2);
     assert_eq!(pcm[0], [0, 128, 255, 64, 1, 2, 3, 4]);
-    assert_eq!(pcm[1].len(), 2352);
-    assert!(pcm[1].iter().all(|b| *b == 0x11));
+    for cd in &pcm[1..] {
+        assert_eq!(cd.len(), 2352);
+        assert!(cd.iter().all(|b| *b == 0x11));
+    }
     assert_eq!(fs::read_dir(&disc).unwrap().count(), 4);
     let save_dir = disc.join("savedata");
     assert_eq!(fs::read_dir(&save_dir).unwrap().count(), 2);
