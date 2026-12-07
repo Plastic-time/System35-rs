@@ -174,7 +174,6 @@ impl Ui {
     }
 
     pub fn mode(&self, events: &Events, mode: u16) -> Result<(), Error> {
-        self.persist();
         {
             let mut settings = self.settings.borrow_mut();
             settings.fullscreen = mode == 114;
@@ -260,7 +259,10 @@ impl Ui {
                 self.install(events)?;
             }
         }
-        resize_centered(hwnd, events.logical.get())
+        resize_centered(hwnd, events.logical.get())?;
+        // Save the mode just selected, so an exit without WM_DESTROY keeps it.
+        self.persist();
+        Ok(())
     }
 
     pub fn mouse(&self, events: &Events, point: LPARAM) -> Result<(), Error> {

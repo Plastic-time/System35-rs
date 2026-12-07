@@ -151,8 +151,10 @@ writable directory as the ASD files, with one `key=value` per line.
 Like separate registry values, each field stands alone: a missing, unknown
 or invalid field takes its default, spaces and a byte order mark are
 ignored, and a later line wins. A file that cannot be read at all (over
-4 KiB, not UTF-8) is reported once and left unchanged for the session. Settings are saved on window-mode
-changes and exit, matching native destruction-time persistence.
+4 KiB, not UTF-8) is reported once and left unchanged for the session. Settings are saved after each window-mode
+change and on exit. Native code writes when the old window is destroyed,
+so its registry briefly holds the previous mode; the value after a normal
+exit is the same.
 
 | File key | Native value | Default |
 |---|---|---|

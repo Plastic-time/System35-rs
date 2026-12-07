@@ -555,6 +555,8 @@ fn original_menu_keeps_client_pixels_and_maps_all_settings_commands() {
             assert_eq!(client_size(&window), (640, 400));
             send(&window, WM_COMMAND, 115, (0, 0));
             assert_eq!(client_size(&window), (640, 400));
+            let saved = system35_host::settings::Settings::read(&directory.0).unwrap();
+            assert_eq!(saved.window_type, 2, "the switch saves the new mode");
             // SAFETY: style reads borrow the owned HWND without retaining it.
             assert_eq!(
                 // SAFETY: style reads borrow the owned HWND.
