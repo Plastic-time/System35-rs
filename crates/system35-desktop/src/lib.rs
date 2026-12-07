@@ -1,5 +1,7 @@
 //! Window presentation and local input for the System 3.5 VM.
 
+pub mod audio;
+
 use std::fmt;
 pub use system35_host::live::Pump;
 
