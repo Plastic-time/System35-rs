@@ -70,7 +70,7 @@ impl Scene {
 
     /// A caller-supplied initial palette also permits platform-independent drawing.
     pub fn with_palette(palette: Palette) -> Result<Self, Error> {
-        Ok(Self {
+        let mut scene = Self {
             surface: Surface::new(640, 400)?,
             saved: Surface::new(640, 400)?,
             viewport: Rect::new(0, 0, 640, 400),
@@ -106,7 +106,9 @@ impl Scene {
             font: None,
             missing_images: Vec::new(),
             unavailable_effect: None,
-        })
+        };
+        scene.restore_save(&system35_core::asd::default_graphics())?;
+        Ok(scene)
     }
 
     pub fn set_font(&mut self, face: &str) -> Result<(), Error> {

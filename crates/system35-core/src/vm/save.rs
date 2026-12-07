@@ -122,25 +122,6 @@ fn timestamp(ticks: u32) -> [u16; 6] {
     ]
 }
 
-pub(super) fn graphics_defaults() -> [u8; GRAPHICS_BYTES] {
-    let mut bytes = [0; GRAPHICS_BYTES];
-    for (i, value) in [16u16, 16, 0, 255, 255, 255, 0, 255, 0, 0]
-        .into_iter()
-        .enumerate()
-    {
-        bytes[2 * i..2 * i + 2].copy_from_slice(&value.to_le_bytes());
-    }
-    for (at, rect) in [
-        (20, [450u16, 100, 599, 199, 1]),
-        (20 + 101 * 16, [100, 300, 499, 389, 1]),
-    ] {
-        for (i, value) in rect.into_iter().enumerate() {
-            bytes[at + 2 * i..at + 2 * i + 2].copy_from_slice(&value.to_le_bytes());
-        }
-    }
-    bytes
-}
-
 impl Vm {
     fn store<T>(
         &mut self,

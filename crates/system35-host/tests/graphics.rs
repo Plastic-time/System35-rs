@@ -489,3 +489,10 @@ fn a_restored_save_with_a_size_zm_or_zs_would_refuse_changes_nothing() {
         assert_eq!(scene.menu_geometry().1, 24, "the choice size is kept");
     }
 }
+
+#[test]
+fn window_one_starts_at_the_native_initial_rectangles() {
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    command(&mut scene, b"B\x02", &[1, 0, 0, 0, 0, 0]);
+    assert_eq!(scene.menu_geometry().0, Rect::new(450, 100, 150, 100));
+}

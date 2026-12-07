@@ -39,7 +39,7 @@ pub(super) struct Text {
 impl Text {
     pub fn new() -> Self {
         // Initialized DATA: region 0x4382bc, cursor 0x437b90, font 0x4358ba.
-        Self {
+        let mut text = Self {
             windows: [Rect::default(); 100],
             region: Rect {
                 left: 16,
@@ -56,7 +56,9 @@ impl Text {
             compact: true,
             bytes: Vec::new(),
             origin: None,
-        }
+        };
+        text.restore(&crate::asd::default_graphics());
+        text
     }
 
     pub fn append(&mut self, location: Location, bytes: &[u8]) -> Result<(), ErrorKind> {
@@ -164,6 +166,17 @@ impl Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_window_one_starts_at_the_native_initial_rectangle() {
+        let mut text = Text::new();
+        text.select(1).unwrap();
+        let r = text.region;
+        assert_eq!([r.left, r.top, r.right, r.bottom], [100, 300, 499, 389]);
+        text.select(2).unwrap();
+        let r = text.region;
+        assert_eq!([r.left, r.top, r.right, r.bottom], [0; 4]);
+    }
 
     #[test]
     fn viewport_text_outside_the_message_region_is_a_surface_label() {

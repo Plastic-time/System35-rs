@@ -324,7 +324,7 @@ impl Vm {
                 title[..10].copy_from_slice(b"System 3.5");
                 title
             },
-            saved_graphics: save::graphics_defaults(),
+            saved_graphics: crate::asd::default_graphics(),
             stack_reserved: 0,
             stack: Vec::new(),
             stack_bytes: 0,
