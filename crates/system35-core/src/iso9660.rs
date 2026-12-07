@@ -4,7 +4,7 @@
 //! Joliet identifiers are UCS-2 big endian. Neither reader extracts files.
 
 use crate::audio::cue::{CueSheet, TrackMode};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -344,14 +344,20 @@ impl Image {
         };
         // (directory, its index in `entries`, its depth)
         let mut directories = vec![(root, None::<usize>, 0_usize)];
-        let mut seen = BTreeSet::new();
+        // Directory extents never overlap, so the directory data read, the
+        // entries in it and the depth are all bounded by the volume itself.
+        let mut seen = BTreeMap::new();
         let mut total = 0_u64;
-        let entry_limit = MAX_ENTRIES.min((volume_bytes / 34) as usize);
-        let depth_limit = MAX_DEPTH.min((volume_bytes / BLOCK_BYTES) as usize);
         while let Some((directory, parent, depth)) = directories.pop() {
-            if !seen.insert(directory.offset) {
+            let end = directory.offset + directory.length;
+            if seen
+                .range(..end)
+                .next_back()
+                .is_some_and(|(_, last)| *last > directory.offset)
+            {
                 return Err(Error::Malformed("directory cycle or shared extent"));
             }
+            seen.insert(directory.offset, end);
             if directory.length == 0 || !directory.length.is_multiple_of(BLOCK_BYTES) {
                 return Err(Error::Malformed("directory size"));
             }
@@ -359,7 +365,7 @@ impl Image {
                 return Err(Error::Limit("directory bytes"));
             }
             total += directory.length;
-            if total > MAX_DIRECTORY_TOTAL.min(volume_bytes) {
+            if total > MAX_DIRECTORY_TOTAL {
                 return Err(Error::Limit("total directory bytes"));
             }
             let mut data = Vec::new();
@@ -386,10 +392,10 @@ impl Image {
                     continue;
                 }
                 let name = identifier(name, encoding)?;
-                if image.entries.len() >= entry_limit {
+                if image.entries.len() >= MAX_ENTRIES {
                     return Err(Error::Limit("directory entries"));
                 }
-                if depth + 1 > depth_limit {
+                if depth + 1 > MAX_DEPTH {
                     return Err(Error::Limit("directory depth"));
                 }
                 entry.name = name;

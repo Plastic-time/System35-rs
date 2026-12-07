@@ -159,6 +159,26 @@ fn malformed_records_and_extents_return_typed_errors() {
     assert!(SectorReader::new(Cursor::new(vec![0; 1]), layout(false, image.len())).is_err());
 }
 #[test]
+fn partly_overlapping_directory_extents_are_rejected() {
+    // GAMEDATA covers blocks 21 and 22; a sibling directory starts inside it.
+    // Overlaps would let directory reads exceed the volume.
+    let mut image = fixture::image(&[], false);
+    fixture::directory(
+        &mut image,
+        20,
+        &[
+            fixture::record(&[0], 20, 2048, true),
+            fixture::record(&[1], 20, 2048, true),
+            fixture::record(b"GAMEDATA", 21, 4096, true),
+            fixture::record(b"INSIDE", 22, 2048, true),
+        ],
+    );
+    assert!(matches!(
+        open(image, false),
+        Err(Error::Malformed("directory cycle or shared extent"))
+    ));
+}
+#[test]
 fn directory_cycles_sizes_and_depth_are_bounded() {
     let mut image = fixture::image(&[(b"EXAMPLESA.ALD;1", b"x")], false);
     fixture::directory(&mut image, 21, &[fixture::record(b"LOOP", 20, 2048, true)]);
