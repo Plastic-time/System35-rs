@@ -271,7 +271,7 @@ stores UCS-2 names. See [disc data files](../formats/iso9660.md).
 
 For each Japanese set, replaying the same recorded clock and input through
 the first turn produces identical results from the disc and loose sources:
-4,455 raw frame records, the audio trace, VM dispatch and completion records,
+4,458 raw frame records, the audio trace, VM dispatch and completion records,
 and effect and music PCM. The disc set executes 58,751 VM events; the update
 set executes 58,811. This compares file sources under the same host services,
 separately from the original-window comparisons above.
