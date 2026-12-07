@@ -80,7 +80,7 @@ fn wave_checks_all_truncations_and_declared_sizes() {
         assert!(wav::decode(&bytes[..length]).is_err(), "length={length}");
     }
     let mut bad = bytes.clone();
-    bad[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    bad[40..44].copy_from_slice(&1000_u32.to_le_bytes());
     assert!(matches!(wav::decode(&bad), Err(Error::Truncated { .. })));
     let mut bad = bytes;
     bad[4..8].copy_from_slice(&3_u32.to_le_bytes());
@@ -106,6 +106,61 @@ fn wave_rejects_malformed_and_unsupported_formats() {
         wav::decode(&wave(2, 16, &[1, 2])),
         Err(Error::Malformed(_))
     ));
+}
+
+#[test]
+fn wave_accepts_common_writer_variants() {
+    // A missing pad byte after the last odd chunk.
+    let mut unpadded = wave(1, 8, &[1, 2, 3]);
+    unpadded.pop();
+    let size = unpadded.len() as u32 - 8;
+    unpadded[4..8].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(wav::decode(&unpadded).unwrap().data, [1, 2, 3]);
+    // Sizes a streaming writer never filled in.
+    let mut streaming = wave(1, 8, &[1, 2, 3, 4]);
+    streaming[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    streaming[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(wav::decode(&streaming).unwrap().data, [1, 2, 3, 4]);
+    streaming[4..8].copy_from_slice(&0_u32.to_le_bytes());
+    assert_eq!(wav::decode(&streaming).unwrap().data, [1, 2, 3, 4]);
+    // WAVE_FORMAT_EXTENSIBLE with the integer PCM subtype.
+    let plain = wave(2, 16, &[1, 2, 3, 4]);
+    let mut extensible = plain[..12].to_vec();
+    extensible.extend_from_slice(b"fmt ");
+    extensible.extend_from_slice(&40_u32.to_le_bytes());
+    extensible.extend_from_slice(&0xfffe_u16.to_le_bytes());
+    extensible.extend_from_slice(&plain[22..36]);
+    extensible.extend_from_slice(&22_u16.to_le_bytes());
+    extensible.extend_from_slice(&16_u16.to_le_bytes());
+    extensible.extend_from_slice(&3_u32.to_le_bytes());
+    extensible.extend_from_slice(&[
+        1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+    ]);
+    extensible.extend_from_slice(&plain[36..]);
+    let size = extensible.len() as u32 - 8;
+    extensible[4..8].copy_from_slice(&size.to_le_bytes());
+    let pcm = wav::decode(&extensible).unwrap();
+    assert_eq!((pcm.channels, pcm.bits_per_sample), (2, 16));
+    assert_eq!(pcm.data, [1, 2, 3, 4]);
+    // An IEEE float subtype is still refused.
+    extensible[44] = 3;
+    assert!(matches!(
+        wav::decode(&extensible),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn wave_chunk_walks_are_bounded() {
+    let original = wave(1, 8, &[1, 2]);
+    let mut bytes = original[..36].to_vec();
+    for _ in 0..wav::MAX_CHUNKS {
+        bytes.extend_from_slice(b"JUNK\0\0\0\0");
+    }
+    bytes.extend_from_slice(&original[36..]);
+    let size = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    assert!(matches!(wav::decode(&bytes), Err(Error::Limit { .. })));
 }
 
 #[test]
