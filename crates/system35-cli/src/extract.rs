@@ -8,8 +8,8 @@ use system35_core::ald::{ArchiveSet, Entry};
 
 use crate::{Result, Selection};
 
-pub fn extract(
-    archives: &mut ArchiveSet<File>,
+pub fn extract<R: io::Read + io::Seek>(
+    archives: &mut ArchiveSet<R>,
     output: &Path,
     selection: Option<Selection<'_>>,
 ) -> Result<()> {

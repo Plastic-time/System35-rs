@@ -1,13 +1,12 @@
 use crate::files::{GameFile, GameFiles};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::Path;
 
 use system35_core::ald::{Archive, ArchiveSet, Error};
 
-pub fn open_set(inputs: &[OsString]) -> crate::Result<ArchiveSet<File>> {
-    open_archives(inputs, |path| Ok(File::open(path)?))
+pub fn open_set(inputs: &[OsString]) -> crate::Result<ArchiveSet<GameFile>> {
+    open_archives(inputs, |path| Ok(GameFile::from_folder(Path::new(path))?))
 }
 
 fn open_archives<R: Read + Seek>(

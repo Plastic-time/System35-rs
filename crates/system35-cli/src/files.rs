@@ -30,6 +30,11 @@ pub enum GameFile {
     Folder(File),
     Disc(FileReader<SectorReader<File>>),
 }
+impl GameFile {
+    pub fn from_folder(path: &Path) -> io::Result<Self> {
+        File::open(path).map(Self::Folder)
+    }
+}
 impl Read for GameFile {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
@@ -241,7 +246,7 @@ impl GameFiles {
             .find(|e| e.name == name)
             .ok_or("game file not found")?;
         match &entry.location {
-            Location::Folder(path) => Ok(GameFile::Folder(File::open(path)?)),
+            Location::Folder(path) => Ok(GameFile::from_folder(path)?),
             Location::Disc {
                 image,
                 layout,
