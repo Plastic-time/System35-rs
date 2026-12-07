@@ -14,6 +14,9 @@ mod support;
 #[allow(dead_code)]
 mod music_fixtures;
 
+#[path = "../../system35-core/tests/support/iso.rs"]
+mod iso_fixture;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(body: &[u8]) -> Self {
@@ -103,6 +106,41 @@ fn simple_sound_commands_emit_audio_events() {
             && line.contains("\tSP\taction=play\tsource=effect:1")),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_data_only_cue_keeps_effects_and_an_explicit_music_override_reports_its_error() {
+    let fixture = Fixture::new(b"SS\x41\x7fSP\x41\x7f\x40\x7fZZ\0");
+    let scenario = fs::read(fixture.0.join("syntheticSA.ALD")).unwrap();
+    let effects = fs::read(fixture.0.join("syntheticWA.ALD")).unwrap();
+    let disc = fixture.0.join("disc");
+    fs::create_dir(&disc).unwrap();
+    let image = iso_fixture::image(
+        &[
+            (b"syntheticSA.ALD;1", &scenario),
+            (b"syntheticWA.ALD;1", &effects),
+        ],
+        false,
+    );
+    fs::write(disc.join("DISC.img"), image).unwrap();
+    let cue = disc.join("DISC.cue");
+    fs::write(
+        &cue,
+        "FILE DISC.img BINARY\nTRACK 1 MODE1/2048\nINDEX 1 00:00:00\n",
+    )
+    .unwrap();
+    let output = run(&disc, &["--trace"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("notice: no music found"), "{stderr}");
+    assert!(
+        stderr.lines().any(|line| line.starts_with("audio\t")
+            && line.contains("\tSP\taction=play\tsource=effect:1")),
+        "{stderr}"
+    );
+    let explicit = run(&disc, &["--music", cue.to_str().unwrap()]);
+    assert!(!explicit.status.success());
+    assert!(String::from_utf8_lossy(&explicit.stderr).contains("cue has no playable music tracks"));
 }
 
 #[test]

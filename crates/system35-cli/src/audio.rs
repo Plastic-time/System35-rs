@@ -60,7 +60,17 @@ impl Assets {
         trace: bool,
     ) -> crate::Result<Self> {
         let effects = crate::input::optional_game_set(game, b'W')?;
-        let music = MusicLibrary::discover(game.directory(), music.or_else(|| game.music()))?;
+        let music = match MusicLibrary::discover(game.directory(), music.or_else(|| game.music())) {
+            // An automatic disc choice keeps the music search's silent fallback.
+            Err(error) if music.is_none() && game.music().is_some() => Discovery {
+                library: None,
+                searched: vec![game.directory().to_owned()],
+                notices: vec![format!(
+                    "music in the selected game cue is unusable and stays silent: {error}"
+                )],
+            },
+            result => result?,
+        };
         for notice in &music.notices {
             eprintln!("notice: {notice}");
         }
