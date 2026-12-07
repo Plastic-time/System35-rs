@@ -375,3 +375,24 @@ fn stereo_interleaves_bytes_and_pads_the_shorter_side_with_unsigned_silence() {
         ));
     }
 }
+
+#[test]
+fn zero_channels_and_zero_sample_rate_are_rejected_with_consistent_dependent_fields() {
+    let mut bytes = wave(1, 8, &[128]);
+    bytes[22..24].copy_from_slice(&0_u16.to_le_bytes());
+    bytes[28..32].copy_from_slice(&0_u32.to_le_bytes());
+    bytes[32..34].copy_from_slice(&0_u16.to_le_bytes());
+    assert!(matches!(wav::decode(&bytes), Err(Error::Malformed(_))));
+    let mut bytes = wave(1, 8, &[128]);
+    bytes[24..28].copy_from_slice(&0_u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&0_u32.to_le_bytes());
+    assert!(matches!(wav::decode(&bytes), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn copy_control_flags_do_not_change_a_binary_track_extent() {
+    let text = "FILE disc.bin BINARY\nTRACK 1 MODE1/2352\nINDEX 1 00:00:00\nTRACK 2 AUDIO\nFLAGS DCP\nINDEX 1 00:00:01\n";
+    assert_eq!(CueSheet::parse(text).unwrap().track_range(2, 4704).unwrap(), (2352, 2352));
+    assert_eq!(CueSheet::parse(&text.replace("FLAGS DCP", "FLAGS SCMS")).unwrap().track_range(2, 4704).unwrap(), (2352, 2352));
+    assert!(CueSheet::parse(&text.replace("FLAGS DCP", "FLAGS")).is_err());
+}

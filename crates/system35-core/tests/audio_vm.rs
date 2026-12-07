@@ -7,6 +7,9 @@ struct AudioHost {
     found: bool,
     traces: Vec<Trace>,
     loads: Vec<Source>,
+    live: bool,
+    playing: bool,
+    frames: u64,
 }
 
 impl Default for AudioHost {
@@ -16,6 +19,9 @@ impl Default for AudioHost {
             found: true,
             traces: Vec::new(),
             loads: Vec::new(),
+            live: false,
+            playing: false,
+            frames: 10,
         }
     }
 }
@@ -37,11 +43,16 @@ impl Host for AudioHost {
             sample_rate: 1000,
             channels: 1,
             bits_per_sample: 8,
-            frames: 10,
+            frames: self.frames,
         }))
     }
     fn audio_trace(&mut self, trace: &Trace) {
+        if trace.action == Action::Play { self.playing = true; }
         self.traces.push(*trace);
+    }
+    fn audio_status(&mut self) -> Result<Option<system35_core::vm::audio::LiveStatus>, ErrorKind> {
+        use system35_core::vm::audio::{LiveStatus, MusicStatus};
+        Ok(self.live.then_some(LiveStatus { music: self.playing.then_some(MusicStatus { physical_track: 2, position_75hz: 0, remaining_repeats: Some(1) }), effect_elapsed_ms: None }))
     }
 }
 
@@ -354,4 +365,44 @@ fn a_consumed_voice_prevents_restart_while_output_trails_the_vm_clock() {
     assert_eq!(host.clock.loads, [Source::Cd(2)]);
     let last = host.clock.traces.last().unwrap();
     assert_eq!((last.action, last.available), (Action::Stored, true));
+}
+
+#[test]
+fn queued_music_keeps_its_source_request_and_new_repeat_setting() {
+    let mut host = AudioHost { live: true, ..AudioHost::default() };
+    let vm = run(b"SL\x41\x7fSS\x01\x01\x7fY\x43\x7f\x41\x7fSR\x40\x7f\x94\x7fSL\x43\x7fZZ\0", &mut host);
+    assert_eq!(vm.variable(20).unwrap(), 257);
+    assert_eq!(vm.audio().music, 257);
+    assert!(!host.traces.iter().any(|trace| trace.action == Action::End));
+    let last = host.traces.last().unwrap();
+    assert_eq!((last.source, last.repeats), (Some(Source::Cd(2)), 3));
+}
+
+#[test]
+fn sc_reports_the_physical_track_while_sr_keeps_the_complete_request() {
+    let mut host = AudioHost::default();
+    let vm = run(b"SS\x01\x01\x7fSC\x8a\x7fSR\x40\x7f\x94\x7fZZ\0", &mut host);
+    assert_eq!(host.loads, [Source::Cd(2)]);
+    assert_eq!(vm.variable(10).unwrap(), 1);
+    assert_eq!(vm.variable(20).unwrap(), 257);
+}
+
+#[test]
+fn a_clock_jump_reports_each_repeat_before_the_final_end() {
+    let mut host = AudioHost::default();
+    run(b"SL\x43\x7fSS\x41\x7fY\x43\x7f\x42\x7fZZ\0", &mut host);
+    let events: Vec<_> = host.traces.iter().filter(|trace| matches!(trace.action, Action::Play | Action::Repeat | Action::End)).map(|trace| (trace.action, trace.milliseconds, trace.repeats)).collect();
+    assert_eq!(events, [(Action::Play, 2, 3), (Action::Repeat, 12, 2), (Action::Repeat, 22, 1), (Action::End, 32, 0)]);
+}
+
+#[test]
+fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
+    let bytes = page(b"SP\x41\x7f\x40\x7fY\x43\x7f\x0f\xa0\x7fZZ\0");
+    // A one-millisecond voice would otherwise emit over 65,536 callbacks.
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = AudioHost { frames: 1, ..AudioHost::default() };
+    let error = loop { if let Err(error) = vm.step(&decoded, &mut host) { break error; } };
+    assert_eq!(error.kind, ErrorKind::Bounds("audio notification burst"));
+    assert!(host.traces.len() < 10);
 }

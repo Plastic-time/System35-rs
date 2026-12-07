@@ -70,6 +70,7 @@ impl CueSheet {
             };
             match command.to_ascii_uppercase().as_str() {
                 "REM" | "TITLE" | "PERFORMER" | "SONGWRITER" | "CATALOG" | "ISRC" => {}
+                "FLAGS" if !rest.trim().is_empty() && rest.split_whitespace().all(|flag| flag.eq_ignore_ascii_case("DCP") || flag.eq_ignore_ascii_case("SCMS")) => {}
                 "FILE" => {
                     if sheet.files.len() >= 99 {
                         return Err(bad("too many files"));

@@ -385,11 +385,11 @@ impl Vm {
         host: &mut impl Host,
     ) -> Result<Event, Error> {
         self.trace = None;
-        self.audio.synchronize(host);
         let location = Location {
             page: self.page,
             offset: self.offset.unwrap_or(page.header.header_size),
         };
+        self.audio.synchronize(host).map_err(|kind| Error { location, kind })?;
         self.step_inner(page, host, location)
             .map_err(|kind| Error { location, kind })
     }
