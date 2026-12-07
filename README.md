@@ -1,167 +1,133 @@
-# System35-rs
+<h1 align="center">System35-rs</h1>
 
-<p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center">
+  <a href="https://github.com/Plastic-time/System35-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/System35-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.90%2B-orange" alt="Rust 1.90+">
+</p>
 
-A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
-with 鬼畜王ランス (Kichikuou Rance, 1996).
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-**Status:** not finished. Milestones M0 to M5 are done. M6, a complete
-playthrough, has not started. See [Milestones](#milestones).
+**System35-rs** is a Rust reimplementation of AliceSoft's System 3.5 visual
+novel engine, starting with 鬼畜王ランス (Kichikuou Rance, 1996). It reads the
+game's original archives and compiled scenarios, runs them on its own virtual
+machine, and handles the drawing, sound and saves itself.
 
-### What works
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/title.webp" alt="鬼畜王ランス title screen running in System35-rs" width="100%"><br><sub>Title screen</sub></td>
+    <td align="center" width="50%"><img src="docs/images/scene.webp" alt="鬼畜王ランス opening scene running in System35-rs" width="100%"><br><sub>Opening scene</sub></td>
+  </tr>
+</table>
 
-- On Windows, put `System35-rs.exe` beside the official download's
-  `DISC.cue` and `DISC.img` and double-click it. Game files are read directly
-  from the image. No console window, mounted drive or other program is needed.
-  Existing `GAMEDATA` layouts also work; see
-  [starting without arguments](docs/cli.md).
-- A resizable window with mouse input, timed palette fades, reveals and waits.
-- WAV effects, and CD music from the player's own disc image or ripped tracks.
-- The original menu bar, dialogs and settings.
-- Saves in the original ASD format, which can be copied to and from the
-  original game. Disc games save in `savedata` beside the CUE; loose games
-  save beside their ALDs. Settings are a text file there; the registry is not
-  used. Without a console, notices go to `system35.log` in the same place.
-  See [saves and settings](docs/formats/asd.md).
-- The CLI lists and extracts ALD sets, disassembles SCO pages, runs scenarios
-  in the terminal and renders indexed PNG frames with native GDI text.
+<p align="center"><sub>鬼畜王ランス running in System35-rs. All artwork belongs to its respective owners.</sub></p>
 
-### What has been checked
+This repository contains only the engine and ships no game data. To use it, you
+need your own copy of the game.
 
-- Both Japanese scenario sets reach the first menu and one later turn.
-- Twelve stable opening, menu and map frames match the original pixel for
-  pixel.
+> [!NOTE]
+> System35-rs is not finished. 鬼畜王ランス starts straight from its disc image,
+> plays its effects and CD music, reaches the strategy map and saves in the
+> original format. Some commands used later in the story are not implemented
+> yet, so it can't be played to the end. It is ready if you want to unpack
+> archives, read scenarios, follow along or help out.
 
-### Not done yet
+## What works
 
-- A complete playthrough. Later scenes, endings and CG have not been compared
-  with the original.
-- Only 鬼畜王ランス (Japanese) has been tested.
-- The window and sound host is Windows only. Other systems build the
-  headless tools.
+| Area | Status | Notes |
+|---|---|---|
+| ALD archives | Works | Listing and extraction, including split volumes |
+| SCO scenarios | Works | Disassembly; all 201 pages re-encode byte for byte |
+| Disc images | Works | Reads game files straight from `DISC.cue` and `DISC.img`, with no mounted drive |
+| Text mode | Works | Plays the story in a terminal; type a number to make a choice |
+| Window | Preview | Windows only. Resizable, windowed or fullscreen, with mouse input |
+| Graphics | Partial | PMS images, palette fades, reveals, waits and native GDI text. A few drawing commands (CL, CM, CP, CD and some effect variants) are not done yet |
+| Sound | Preview | WAV effects, CD music from the disc image or ripped WAV/FLAC/Ogg/MP3 tracks, software mixing |
+| Saves | Works | The original ASD format. Save files can be copied to and from the original game |
+| Menus, settings | Works | The original menu bar and dialogs. Settings are a text file; the registry is not used |
+| Full playthrough | Not yet | See [Tested games](#tested-games) |
+| Other platforms | Not yet | Only the window and sound output are tied to Windows. Archives, scenarios, text mode and headless rendering don't depend on it |
 
-System35-rs contains engine code only. It ships no game data. To play, point it
-at a copy of the game you own.
+## Tested games
+
+| Game | Build | Title | Opening | First turn on the map |
+|---|---|:---:|:---:|:---:|
+| 鬼畜王ランス (1996) | Japanese disc | yes | yes | yes |
+| 鬼畜王ランス (1996) | Japanese disc with its bundled update | yes | yes | yes |
+
+Twelve stable frames from the two builds have been compared with the original
+engine: the title, the first three lines of dialogue, the first menu and the
+map after the first turn. All twelve match pixel for pixel. A headless run that
+ends every turn reaches the fourth week of May, then stops at the `MP`
+command, which is not implemented yet. No one has played the game to the end
+on this engine. The game is for adults only. The files and hashes of the
+tested builds are listed in [`docs/games/`](docs/games/kichikuou-rance.md).
+
+## Quick start
+
+You'll need Rust 1.90 or newer.
+
+```sh
+git clone https://github.com/Plastic-time/System35-rs
+cd System35-rs
+cargo build --release
+```
+
+To play on Windows, copy `target/release/System35-rs.exe` into the folder that
+holds the official download's `DISC.cue` and `DISC.img`, then double-click it.
+It opens no console window. Saves and settings go to `savedata` in the same
+folder. Without a console, notices go to `system35.log` there.
+
+From a terminal, `game-dir` below is that folder, a folder with `GAMEDATA`,
+or the CUE sheet itself. The terminal and headless commands take their
+pointer and benchmark answers from an input file; the one for 鬼畜王ランス is
+in the repository.
+
+```sh
+# play in a window (Windows)
+cargo run --release --bin system35 -- play "game-dir"
+
+# read the story in a terminal
+cargo run --release --bin system35 -- run "game-dir" --input crates/system35-cli/tests/data/kichikuou-input.txt
+
+# render one frame without a window
+cargo run --release --bin system35 -- render "game-dir" --input crates/system35-cli/tests/data/kichikuou-input.txt --at title --out title.png
+
+# look inside extracted archives and scenarios
+cargo run --release --bin system35 -- ald list "GAMEDATA/鬼畜王GA.ALD" "GAMEDATA/鬼畜王GB.ALD"
+cargo run --release --bin system35 -- sco disasm "GAMEDATA/鬼畜王SA.ALD" --link 0
+```
+
+See [docs/cli.md](docs/cli.md) for every command.
 
 ## Layout
 
 | Crate | Role |
 |---|---|
-| `system35-core` | ALD archives, SCO scenarios, PMS decoding and VM. Standard library only. |
-| `system35-host` | Software drawing, GDI text, PNG, music sources and software audio mixing. |
-| `system35-desktop` | Windows presentation, local input and waveOut output. |
-| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render, play. `System35-rs` is the same program without a console window, for players. |
+| `system35-core` | ALD archives, SCO scenarios, PMS images, ASD saves and the virtual machine. Standard library only, no `unsafe` |
+| `system35-host` | Software drawing, GDI text, PNG, music sources and software audio mixing |
+| `system35-desktop` | Windows windowing, menus, input and waveOut output |
+| `system35-cli` | The `system35` command, and `System35-rs`, the same program without a console window for players |
 
 The desktop dependency is optional; headless builds use `--no-default-features`.
 
-## Milestones
+The formats and the engine's behavior are documented in detail:
+[ALD](docs/formats/ald.md), [SCO](docs/formats/sco.md), the
+[virtual machine](docs/formats/vm.md), [images](docs/formats/images.md),
+[graphics](docs/formats/graphics.md), [audio](docs/formats/audio.md),
+[saves and settings](docs/formats/asd.md), [desktop input](docs/formats/desktop.md),
+[disc images](docs/formats/iso9660.md) and [time](docs/formats/time.md). Every
+claim is marked as observed, derived or inferred.
 
-1. **M0 archives (done)**: ALD link tables, volumes and extraction.
-2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
-3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
-4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
-5. **M4 audio (done)**: PCM effects, CD tracks, ripped music and software mixing.
-6. **M5 saves, menus, settings (done)**: compatible ASD files, native menus and file-based settings.
-7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
+## Roadmap
 
-## Documentation
-
-- [`docs/formats/`](docs/formats/): file formats. Each claim is marked as
-  observed, derived, or inferred.
-- [`docs/games/`](docs/games/): tested titles, file hashes, results.
-- [CLI usage](docs/cli.md): running scenarios, choices, traces and limits.
-
-## Inspect an archive set
-
-```text
-cargo run -p system35-cli -- ald list <game>GA.ALD <game>GB.ALD
-cargo run -p system35-cli -- ald extract <game>SA.ALD <out-dir> --name ｽﾀｰﾄ.SCO
-cargo run -p system35-cli -- ald extract <game>SA.ALD <out-dir> --link 0
-```
-
-Supply all referenced volumes of one set. The last filename letter selects
-the volume slot (A=1, B=2). Footer disagreements are reported explicitly.
-Extraction checks selected paths before writing and never overwrites files.
-Names are matched after strict Shift_JIS decoding. Ambiguous names require
-`--link` with the zero-based index printed by `list`.
-
-See [ALD format notes](docs/formats/ald.md) and the
-[Kichikuou regression inventory](docs/games/kichikuou-rance.md). To run the
-local game-data regression, set `SYSTEM35_SAMPLES` to the sample root.
-Without it, the test prints a skip message. Only counts and hashes are stored
-in the repository.
-
-## Inspect scenarios
-
-```text
-cargo run -p system35-cli -- sco disasm <game>SA.ALD --name SET.SCO
-cargo run -p system35-cli -- sco disasm <game>SA.ALD --link 0
-cargo run -p system35-cli -- sco text <game>SA.ALD
-```
-
-Disassembly shows offsets, opcodes, decoded operands and raw bytes. Text
-output includes the page ID, offset, text/choice kind, quoted text and raw
-hex. Both commands accept all volumes of one scenario set. `--encoding`
-selects the display code page for text and source-name display; the default
-is Shift_JIS. `--name` matches the exact, strictly decoded Shift_JIS ALD
-entry name. Variable operands include R/V form, width, high bit and suffix.
-Closing the output pipe exits quietly with success. Raw bytes remain
-available independently of decoding. Static text does not evaluate dynamic
-H/X insertions or execute choices.
-
-Both Japanese scenario sets re-encode byte-identically on all 201 pages.
-See [SCO evidence and opcode coverage](docs/formats/sco.md) for supported
-headers, original-runtime addresses, code/data boundaries and text comparison.
-
-## Run a scenario
-
-To open the graphical host on Windows:
-
-```text
-cargo run -p system35-cli -- play <game>
-```
-
-Supply the complete G and S ALD sets. The font defaults to MS PGothic;
-`--font` selects another installed face. Right-click the strategy map to
-open its menu, then left-click an option. A's wait marker uses the matching
-original `SYSTEM35.EXE`, found beside the data or selected with `--runtime`.
-Play validates the runtime before opening its window. Use `--runtime` if
-no matching build is found automatically.
-See [window and timing options](docs/cli.md#play-in-a-window).
-
-To print scenario text in the terminal:
-
-```text
-cargo run -p system35-cli -- run <game> --input <input-file>
-cargo run -p system35-cli -- run <game> --input <input-file> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game> --input <input-file> --max-lines 200
-```
-
-The data directory must contain the scenario ALD volumes. Execution starts
-at the native entry and prints visible message buffers in execution order.
-Offscreen font initialization appears only in `--trace`. Choices print
-numbered labels and read stdin. `--choices` supplies answers; exhaustion
-stops at the next choice. `--max-lines` limits messages and excludes option
-labels. Trace and coverage go to stderr. The code page defaults to Shift_JIS
-and can be selected with `--encoding`.
-Pointer and benchmark answers come from `--input`; desktop metrics are
-portable defaults or caller-supplied values. Saves stay in memory for the
-current run. See [CLI usage](docs/cli.md) for the game input fixture.
-See [the VM subset and host substitutions](docs/formats/vm.md) for current
-limits, error reporting and `--step-limit`.
-
-## Render a frame
-
-```text
-cargo run -p system35-cli -- render <game> --at title --out title.png
-cargo run -p system35-cli -- render <game> --input <input-file> --at message:1 --out message.png
-```
-
-Supply the complete graphics and scenario ALD sets. `--font` overrides
-MS PGothic; a missing Japanese font is reported explicitly. The renderer
-keeps palette indices and performs no real-time playback. See
-[CLI usage](docs/cli.md#render-indexed-frames) and
-[graphics semantics](docs/formats/graphics.md).
+- [x] M0 archives
+- [x] M1 scenarios
+- [x] M2 text virtual machine
+- [x] M3 graphics and window
+- [x] M4 sound
+- [x] M5 saves, menus, settings
+- [ ] **M6 a full playthrough** of 鬼畜王ランス, recorded in `docs/games/`
 
 ## Contributing
 

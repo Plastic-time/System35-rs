@@ -1,136 +1,107 @@
-# System35-rs
+<h1 align="center">System35-rs</h1>
 
-<p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center">
+  <a href="https://github.com/Plastic-time/System35-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/System35-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.90%2B-orange" alt="Rust 1.90+">
+</p>
 
-用 Rust 重写的 AliceSoft System 3.5 视觉小说引擎，第一部目标是《鬼畜王ランス》（1996）。
+<p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-**进度：** 还没完成。M0 到 M5 已完成，M6 完整通关还没开始。见[里程碑](#里程碑)。
+**System35-rs** 是用 Rust 重写的 AliceSoft System 3.5 视觉小说引擎，第一部目标是《鬼畜王ランス》（1996）。它读取游戏原版的封包和编译好的剧本，在自己的虚拟机上运行，画面、声音和存档也都由自己处理。
 
-### 现在能用的
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/title.webp" alt="《鬼畜王ランス》标题画面，运行于 System35-rs" width="100%"><br><sub>标题画面</sub></td>
+    <td align="center" width="50%"><img src="docs/images/scene.webp" alt="《鬼畜王ランス》开场剧情，运行于 System35-rs" width="100%"><br><sub>开场剧情</sub></td>
+  </tr>
+</table>
 
-- Windows 上把 `System35-rs.exe` 放在官方包的 `DISC.cue` 和 `DISC.img` 旁，双击就能开始。游戏文件直接从镜像读取，没有控制台窗口，不用挂载虚拟光驱，也不用开别的程序。已有 `GAMEDATA` 目录也能用，见[无参数启动](docs/cli.md)。
-- 可缩放窗口、鼠标输入，按时间播放调色板渐变、展开效果和等待。
-- WAV 音效，以及从玩家自己的光盘镜像或抓轨音乐播放的 CD 音乐。
-- 原版菜单栏、对话框和设置。
-- 存档沿用原版 ASD 格式，可以和原版互相复制。光盘布局存在 CUE 旁的 `savedata`，散文件布局存在 ALD 旁。设置是同目录的文本文件，不读写注册表。没有控制台时，提示写进同目录的 `system35.log`。见[存档与设置](docs/formats/asd.md)。
-- 命令行工具能列出和解包 ALD、反汇编 SCO、在终端跑剧本，并用原生 GDI 字体输出索引色 PNG。
-
-### 已经验证的
-
-- 两套日文剧本都能到达第一个菜单，再推进一周。
-- 开场、菜单和地图的 12 个稳定检查点与原版逐像素一致。
-
-### 还没做的
-
-- 完整通关。后面的剧情、结局和 CG 还没和原版对照过。
-- 只测过《鬼畜王ランス》日文版。
-- 窗口和声音只支持 Windows。其他系统只能构建无窗口的命令行工具。
+<p align="center"><sub>《鬼畜王ランス》在 System35-rs 中运行的画面。美术素材版权归各自的权利人所有。</sub></p>
 
 本仓库只有引擎代码，不含任何游戏数据，请自备游戏。
+
+> [!NOTE]
+> System35-rs 还没完成。《鬼畜王ランス》能直接从光盘镜像启动，播放音效和 CD 音乐，进入战略地图，并按原版格式存档。剧情后面用到的一些指令还没实现，所以还不能玩到结局。想解包、读剧本、关注进度或参与开发的话，现在已经可以用了。
+
+## 功能状态
+
+| 部分 | 状态 | 说明 |
+|---|---|---|
+| ALD 封包 | 可用 | 列出和解包，支持分卷 |
+| SCO 剧本 | 可用 | 反汇编；全部 201 页逐字节回编一致 |
+| 光盘镜像 | 可用 | 直接从 `DISC.cue` 和 `DISC.img` 读取游戏文件，不用挂载虚拟光驱 |
+| 文字模式 | 可用 | 在终端里跑剧情，输入数字做选择 |
+| 窗口 | 预览 | 仅 Windows。可缩放，支持窗口和全屏，鼠标操作 |
+| 画面 | 部分 | PMS 图片、调色板渐变、展开效果、等待和原生 GDI 文字。少数绘图指令（CL、CM、CP、CD 和部分特效变体）还没做 |
+| 声音 | 预览 | WAV 音效；CD 音乐来自光盘镜像或抓轨的 WAV/FLAC/Ogg/MP3；软件混音 |
+| 存档 | 可用 | 原版 ASD 格式，存档可以和原版互相复制 |
+| 菜单、设置 | 可用 | 原版菜单栏和对话框。设置是文本文件，不读写注册表 |
+| 完整通关 | 未完成 | 见[测试过的游戏](#测试过的游戏) |
+| 其他平台 | 未完成 | 只有窗口和声音输出依赖 Windows。封包、剧本、文字模式和无窗口渲染都不依赖 |
+
+## 测试过的游戏
+
+| 游戏 | 版本 | 标题 | 开场 | 地图第一回合 |
+|---|---|:---:|:---:|:---:|
+| 鬼畜王ランス（1996） | 日文光盘版 | 是 | 是 | 是 |
+| 鬼畜王ランス（1996） | 日文光盘版加随盘更新 | 是 | 是 | 是 |
+
+两个版本共 12 个稳定画面和原版引擎对比过：标题、前三句对白、第一个菜单和第一回合结束后的地图，全部逐像素一致。每回合都直接结束的无窗口运行能推进到 5 月第 4 周，然后停在还没实现的 `MP` 指令。还没有人用这个引擎把游戏玩到结局。本作仅限成人。测试所用文件和哈希见 [`docs/games/`](docs/games/kichikuou-rance.md)。
+
+## 快速上手
+
+需要 Rust 1.90 或更新版本。
+
+```sh
+git clone https://github.com/Plastic-time/System35-rs
+cd System35-rs
+cargo build --release
+```
+
+在 Windows 上游玩：把 `target/release/System35-rs.exe` 复制到官方包里 `DISC.cue` 和 `DISC.img` 所在的文件夹，双击即可。不会出现控制台窗口。存档和设置写在同一文件夹的 `savedata` 里。没有控制台时，提示写进那里的 `system35.log`。
+
+在终端里，下面的 `game-dir` 可以是这个文件夹、含 `GAMEDATA` 的文件夹，或 CUE 文件本身。终端和无窗口命令从输入文件读取指针和测速答复；《鬼畜王ランス》用的输入文件已经在仓库里。
+
+```sh
+# 打开窗口游玩（Windows）
+cargo run --release --bin system35 -- play "game-dir"
+
+# 在终端里读剧情
+cargo run --release --bin system35 -- run "game-dir" --input crates/system35-cli/tests/data/kichikuou-input.txt
+
+# 不开窗口，渲染一帧
+cargo run --release --bin system35 -- render "game-dir" --input crates/system35-cli/tests/data/kichikuou-input.txt --at title --out title.png
+
+# 查看解出来的封包和剧本
+cargo run --release --bin system35 -- ald list "GAMEDATA/鬼畜王GA.ALD" "GAMEDATA/鬼畜王GB.ALD"
+cargo run --release --bin system35 -- sco disasm "GAMEDATA/鬼畜王SA.ALD" --link 0
+```
+
+全部命令见 [docs/cli.md](docs/cli.md)。
 
 ## 结构
 
 | Crate | 作用 |
 |---|---|
-| `system35-core` | ALD 封包、SCO 剧本、PMS 解码、虚拟机。只用标准库。 |
-| `system35-host` | 软件绘图、GDI 文字、PNG、音乐来源和软件混音。 |
-| `system35-desktop` | Windows 显示、本窗口输入和 waveOut 输出。 |
-| `system35-cli` | `system35` 命令：查看、解包、反汇编、跟踪、出帧、开窗口。`System35-rs` 是同一个程序的玩家版，双击不出控制台窗口。 |
+| `system35-core` | ALD 封包、SCO 剧本、PMS 图片、ASD 存档和虚拟机。只用标准库，不写 `unsafe` |
+| `system35-host` | 软件绘图、GDI 文字、PNG、音乐来源和软件混音 |
+| `system35-desktop` | Windows 窗口、菜单、输入和 waveOut 输出 |
+| `system35-cli` | `system35` 命令，以及给玩家用、不带控制台窗口的同一程序 `System35-rs` |
 
 桌面依赖可选。无窗口构建使用 `--no-default-features`。
 
-## 里程碑
+格式和引擎行为都有详细记录：[ALD](docs/formats/ald.md)、[SCO](docs/formats/sco.md)、[虚拟机](docs/formats/vm.md)、[图片](docs/formats/images.md)、[画面](docs/formats/graphics.md)、[声音](docs/formats/audio.md)、[存档与设置](docs/formats/asd.md)、[桌面输入](docs/formats/desktop.md)、[光盘镜像](docs/formats/iso9660.md)和[时间](docs/formats/time.md)。每条结论都标明是观察到的（observed）、推出来的（derived）还是推测（inferred）。
 
-1. **M0 封包（已完成）**：ALD 链接表、分卷和解包。
-2. **M1 剧本（已完成）**：解码 SCO 页、反汇编、逐字节回编。
-3. **M2 文字虚拟机（已完成）**：在终端跑剧本，打印台词，做选择。
-4. **M3 画面（已完成）**：索引色渲染、字体、Windows 输入和实时绘制。
-5. **M4 声音（已完成）**：PCM 音效、光盘音轨、抓轨音乐和软件混音。
-6. **M5 存读档、菜单、设置（已完成）**：兼容 ASD、原版菜单和文件设置。
-7. **M6 通关一部游戏**，记在 `docs/games/`。
+## 路线图
 
-## 文档
-
-- [`docs/formats/`](docs/formats/)：文件格式。每条结论标明是观察到的（observed）、推出来的（derived）还是推测（inferred）。
-- [`docs/games/`](docs/games/)：测过的游戏、文件哈希、结果。
-- [CLI 用法](docs/cli.md)：执行剧本、选项、跟踪和限制。
-
-## 查看和解包
-
-```text
-cargo run -p system35-cli -- ald list <game>GA.ALD <game>GB.ALD
-cargo run -p system35-cli -- ald extract <game>SA.ALD <out-dir> --name ｽﾀｰﾄ.SCO
-cargo run -p system35-cli -- ald extract <game>SA.ALD <out-dir> --link 0
-```
-
-传入同一卷集引用的全部分卷。文件名最后一个字母决定卷槽（A=1、B=2）。
-footer 不一致会明确报告。解包前检查所选路径，已有文件不会被覆盖。
-名称按严格 Shift_JIS 解码结果匹配。重名时用 `--link` 选择 `list` 显示的零基索引。
-
-详见 [ALD 格式记录](docs/formats/ald.md)和[鬼畜王回归清单](docs/games/kichikuou-rance.md)。
-本地真游戏回归读取 `SYSTEM35_SAMPLES` 指定的样本根目录；没设时打印跳过信息。
-仓库只记录计数和哈希。
-
-## 查看剧本
-
-```text
-cargo run -p system35-cli -- sco disasm <game>SA.ALD --name SET.SCO
-cargo run -p system35-cli -- sco disasm <game>SA.ALD --link 0
-cargo run -p system35-cli -- sco text <game>SA.ALD
-```
-
-反汇编逐行显示偏移、操作码、解码参数和原始字节。
-文本输出包含页号、偏移、文本或选项类型、带引号的文字和原始十六进制字节。
-两条命令都接受同一剧本卷集的全部分卷。
-`--encoding` 选择文本和源文件名的显示代码页，默认 Shift_JIS。
-`--name` 仍按严格解码的 Shift_JIS 封包条目名精确匹配。
-变量参数显示 R/V 形式、宽度、高位和后缀。
-输出管道关闭时静默成功退出。原始字节始终保留。
-静态文本不会求值 H/X 动态插入，也不会执行选项。
-
-两套日文剧本各 201 页均已逐字节回编一致。
-支持的头、原版地址、代码与数据边界及文本对照见 [SCO 格式和操作码覆盖](docs/formats/sco.md)。
-
-## 执行剧本
-
-在 Windows 上打开画面：
-
-```text
-cargo run -p system35-cli -- play <game>
-```
-
-传入完整的 G、S 分卷。字体默认 MS PGothic，`--font` 可选择其他已安装字体。
-在地图上右击打开菜单，左击选择。A 的等待标记从匹配的原版 `SYSTEM35.EXE` 读取。
-程序在开窗前检查，自动查找数据目录及其上一级。找不到匹配版本时，用 `--runtime` 指定。
-窗口和时间参数见 [CLI 用法](docs/cli.md#play-in-a-window)。
-
-在终端输出剧本文字：
-
-```text
-cargo run -p system35-cli -- run <game> --input <input-file>
-cargo run -p system35-cli -- run <game> --input <input-file> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game> --input <input-file> --max-lines 200
-```
-
-数据目录须包含剧本 ALD 分卷。VM 从原版入口开始，按实际顺序输出可见消息缓冲区。
-离屏字库预热只出现在 `--trace`，不会混进正文。
-选项显示编号并读取 stdin；`--choices` 提供固定答案，用完后停在下一个选项。
-`--max-lines` 限制消息数，不计选项标签。跟踪和覆盖报告写到 stderr。
-显示代码页默认 Shift_JIS，可用 `--encoding` 选择。
-`--input` 文件提供指针和测速答复；桌面参数采用可覆盖的固定值。
-存档保存在本次运行的内存中。游戏输入夹具见 [CLI 用法](docs/cli.md)。
-当前范围、宿主替代行为和 `--step-limit` 见 [VM 记录](docs/formats/vm.md)。
-
-## 渲染一帧
-
-```text
-cargo run -p system35-cli -- render <game> --at title --out title.png
-cargo run -p system35-cli -- render <game> --input <input-file> --at message:1 --out message.png
-```
-
-传入完整的图像和剧本 ALD 分卷。`--font` 可覆盖默认的 MS PGothic。
-缺少所选日文字体时会明确报错。渲染器保留调色板索引，不进行实时播放。
-详见 [CLI 用法](docs/cli.md#render-indexed-frames)和[画面语义](docs/formats/graphics.md)。
+- [x] M0 封包
+- [x] M1 剧本
+- [x] M2 文字虚拟机
+- [x] M3 画面和窗口
+- [x] M4 声音
+- [x] M5 存读档、菜单、设置
+- [ ] **M6 通关《鬼畜王ランス》**，记在 `docs/games/`
 
 ## 参与贡献
 

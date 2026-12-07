@@ -4,7 +4,48 @@ Build with `cargo build -p system35-cli`. It produces two executables with
 the same commands. `system35` is the console tool used in this guide.
 `System35-rs` is the player: on Windows it opens no console window when
 double-clicked.
-Archive inspection and extraction examples are in the [README](../README.md).
+
+## Inspect archives
+
+```text
+system35 ald list <game>GA.ALD <game>GB.ALD
+system35 ald extract <game>SA.ALD <out-dir> --name ｽﾀｰﾄ.SCO
+system35 ald extract <game>SA.ALD <out-dir> --link 0
+```
+
+Supply all referenced volumes of one set. The last filename letter selects
+the volume slot (A=1, B=2). Footer disagreements are reported explicitly.
+Extraction checks selected paths before writing and never overwrites files.
+Names are matched after strict Shift_JIS decoding. Ambiguous names require
+`--link` with the zero-based index printed by `list`.
+
+See [ALD format notes](formats/ald.md) and the
+[Kichikuou regression inventory](games/kichikuou-rance.md). To run the
+local game-data regression, set `SYSTEM35_SAMPLES` to the sample root.
+Without it, the test prints a skip message. Only counts and hashes are stored
+in the repository.
+
+## Inspect scenarios
+
+```text
+system35 sco disasm <game>SA.ALD --name SET.SCO
+system35 sco disasm <game>SA.ALD --link 0
+system35 sco text <game>SA.ALD
+```
+
+Disassembly shows offsets, opcodes, decoded operands and raw bytes. Text
+output includes the page ID, offset, text/choice kind, quoted text and raw
+hex. Both commands accept all volumes of one scenario set. `--encoding`
+selects the display code page for text and source-name display; the default
+is Shift_JIS. `--name` matches the exact, strictly decoded Shift_JIS ALD
+entry name. Variable operands include R/V form, width, high bit and suffix.
+Closing the output pipe exits quietly with success. Raw bytes remain
+available independently of decoding. Static text does not evaluate dynamic
+H/X insertions or execute choices.
+
+Both Japanese scenario sets re-encode byte-identically on all 201 pages.
+See [SCO evidence and opcode coverage](formats/sco.md) for supported
+headers, original-runtime addresses, code/data boundaries and text comparison.
 
 ## Run scenarios
 
