@@ -473,3 +473,19 @@ fn a_saved_font_that_is_not_installed_falls_back_to_the_default_face() {
     }
     assert!(scene.set_font("System35 Missing Face").is_err());
 }
+
+#[test]
+fn a_restored_save_with_a_size_zm_or_zs_would_refuse_changes_nothing() {
+    let mut scene = Scene::with_palette([[0; 3]; 256]).unwrap();
+    let mut bytes = [0u8; system35_core::asd::GRAPHICS_BYTES];
+    bytes[0] = 20;
+    bytes[2] = 24;
+    scene.restore_save(&bytes).unwrap();
+    for (at, size) in [(0, 0u16), (0, 256), (0, 65535), (2, 0), (2, 300)] {
+        let mut bad = bytes;
+        bad[at..at + 2].copy_from_slice(&size.to_le_bytes());
+        bad[20] = 9;
+        assert!(scene.restore_save(&bad).is_err(), "{at} {size}");
+        assert_eq!(scene.menu_geometry().1, 24, "the choice size is kept");
+    }
+}

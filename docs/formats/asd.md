@@ -110,6 +110,10 @@ pixels, palettes, RNG, sound, active window rectangles, border switches,
 wait color and live alias descriptors are absent. The scenario redraws
 after loading; this format is not a snapshot of the whole process.
 
+**Derived:** the player renders text with GDI at heights 1 to 255, the
+range its ZM and ZS accept. LD refuses a save whose text or choice size
+is outside that range: v0=255 and nothing is restored.
+
 **Observed:** QD first uses `_lopen(WRITE)` and falls back to `_lcreat`.
 Nonempty writes preserve an older, larger file's tail. `_hwrite(..., 0)`
 instead truncates at its seek point. An empty saved array or the final

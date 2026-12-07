@@ -88,6 +88,8 @@ pub struct Font {
 
 /// The Japanese proportional Gothic face used by the default setup.
 pub const DEFAULT_FACE: &str = "MS PGothic";
+/// Character heights the GDI renderer accepts for ZM, ZS and restored saves.
+pub const SIZES: std::ops::RangeInclusive<u16> = 1..=255;
 
 impl Font {
     /// Select the Japanese proportional Gothic face used by the default setup.
@@ -183,7 +185,7 @@ fn validate_surface(pixels: &[u8], width: u32, height: u32, size: u16) -> Result
             length: pixels.len(),
         });
     }
-    if !(1..=255).contains(&size) {
+    if !SIZES.contains(&size) {
         return Err(Error::InvalidSize(size));
     }
     Ok(())

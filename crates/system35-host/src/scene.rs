@@ -140,8 +140,17 @@ impl Scene {
 
     /// LD restores only this serialized region, not the active windows,
     /// their B2/B4 border flags, pixels, palette or the wait-marker colour.
-    pub fn restore_save(&mut self, bytes: &[u8; system35_core::asd::GRAPHICS_BYTES]) {
+    /// Sizes that ZM and ZS would refuse are rejected before any change.
+    pub fn restore_save(
+        &mut self,
+        bytes: &[u8; system35_core::asd::GRAPHICS_BYTES],
+    ) -> Result<(), Error> {
         let get = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        for size in [get(0), get(2)] {
+            if !font::SIZES.contains(&size) {
+                return Err(Error::Font(font::Error::InvalidSize(size)));
+            }
+        }
         self.choice_size = get(0);
         self.text_size = get(2);
         self.text_color = get(6) as u8;
@@ -169,6 +178,7 @@ impl Scene {
                 window.save = get(at + 8) != 0;
             }
         }
+        Ok(())
     }
     pub fn surface(&self) -> &Surface {
         &self.surface
@@ -454,8 +464,8 @@ impl Scene {
             (b"ZC", &[5, c]) => self.text_border = c as u8,
             (b"ZC", &[6, c]) => self.text_background = c as u8,
             (b"ZC", &[7, c]) => self.wait_color = c as u8,
-            (b"ZM", &[size]) if size > 0 && size <= 255 => self.text_size = size,
-            (b"ZS", &[size]) if size > 0 && size <= 255 => self.choice_size = size,
+            (b"ZM", &[size]) if font::SIZES.contains(&size) => self.text_size = size,
+            (b"ZS", &[size]) if font::SIZES.contains(&size) => self.choice_size = size,
             (b"ZE", &[erase]) => self.erase_after_menu = erase != 0,
             (b"ZF", &[fixed]) => self.fixed_menu_height = fixed != 0,
             (b"Y", &[1, keep]) => self.clear_message(keep == 0)?,

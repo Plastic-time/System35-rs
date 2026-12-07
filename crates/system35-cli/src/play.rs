@@ -389,8 +389,9 @@ impl Host for PlayHost {
         &mut self,
         bytes: &[u8; system35_core::asd::GRAPHICS_BYTES],
     ) -> std::result::Result<(), ErrorKind> {
-        self.scene.restore_save(bytes);
-        Ok(())
+        self.scene
+            .restore_save(bytes)
+            .map_err(|_| ErrorKind::Save(system35_core::asd::Error::Bounds("font size")))
     }
     fn audio_pump(&mut self, _: Location, milliseconds: u64) -> std::result::Result<(), ErrorKind> {
         self.audio_time = AudioTime {
