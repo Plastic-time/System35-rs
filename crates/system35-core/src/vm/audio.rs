@@ -300,11 +300,13 @@ impl State {
         } else {
             self.effect_completion.remaining() as u16
         };
+        let mut written = true;
         match action {
             DoneAction::ResetClose => self.stop_effect()?,
             DoneAction::TryWrite => {
                 // A busy header is not automatically retried by this software device.
                 let accepted = !self.effect_completion.header_in_queue();
+                written = accepted;
                 self.effect_completion.write_result(accepted);
                 if accepted {
                     voice.started_ms = self.milliseconds;
@@ -327,7 +329,8 @@ impl State {
             repeats,
             volume: self.volume,
             fade_ms: 0,
-            available: true,
+            // A rejected rewrite is traced as a repeat that wrote nothing.
+            available: written,
             movie_volume: self.movie_volume,
         });
         Ok(())
@@ -533,7 +536,10 @@ impl Vm {
                         if info.sample_rate == 0 || info.frames == 0 {
                             return Err(ErrorKind::Bounds("effect source frames or rate"));
                         }
-                        self.audio.effect_completion.prepare();
+                        // The native wait for CLOSE gives up after 3000 ms and
+                        // plays anyway, so its outcome never gates the play. The
+                        // headless device always has CLOSE queued by now.
+                        let _closed = self.audio.effect_completion.prepare();
                         self.audio.effect_completion.start(repeats);
                         self.audio
                             .effect_completion

@@ -772,6 +772,13 @@ fn a_busy_rewrite_keeps_the_replacement_start_time() {
     vm.step(&page, &mut host).unwrap();
     vm.step(&page, &mut host).unwrap();
     assert_eq!(vm.audio().effect_voice.unwrap().started_ms, started);
+    let rewrites: Vec<_> = host
+        .traces
+        .iter()
+        .filter(|trace| trace.action == Action::Repeat)
+        .map(|trace| trace.available)
+        .collect();
+    assert_eq!(rewrites, [false, false]);
     assert_eq!(vm.variable(12).unwrap(), 1);
     assert!(
         vm.variable(13).unwrap() >= 50,
