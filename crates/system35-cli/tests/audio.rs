@@ -71,15 +71,21 @@ fn wave() -> Vec<u8> {
 }
 
 fn run(path: &Path, args: &[&str]) -> Output {
-    Command::new(
+    // Large traces use a file to avoid anonymous-pipe backpressure on Windows.
+    let stderr = path.join("trace.stderr");
+    let mut output = Command::new(
         std::env::var_os("SYSTEM35_RUN_TEST_EXE")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
     )
     .arg("run")
     .arg(path)
     .args(args)
+    .stderr(File::create(&stderr).unwrap())
     .output()
-    .unwrap()
+    .unwrap();
+    output.stderr = fs::read(&stderr).unwrap();
+    fs::remove_file(stderr).unwrap();
+    output
 }
 
 #[test]
