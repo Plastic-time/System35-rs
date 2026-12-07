@@ -21,7 +21,8 @@ Twelve stable opening/menu/map frames match the original pixel for pixel.
 The native menu bar, dialogs and settings are available. Saves use the
 original ASD format. Loose games save beside their ALDs; disc games use
 `savedata` beside the CUE. Settings use a text file there, without registry
-access. See [saves and settings](docs/formats/asd.md).
+access. Without a console, notices go to `system35.log` in the same place.
+See [saves and settings](docs/formats/asd.md).
 A complete playthrough remains incomplete.
 See [Milestones](#milestones).
 
