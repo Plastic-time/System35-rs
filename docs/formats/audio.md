@@ -29,6 +29,10 @@ padded chunks and 24/32-bit integer PCM; those extensions are not a claim
 about the original loader. Compressed ripped tracks decode to signed
 16-bit little-endian PCM in the host.
 
+The host uses Symphonia 0.5.5 (MPL-2.0) for FLAC, Ogg Vorbis and MP3.
+Only those format and codec features are enabled. WAV, raw CDDA and the
+core audio state use the standard library.
+
 **Observed:** the distribution disc has one data track and 28 CDDA tracks.
 Its CUE names a BINARY raw image with 2352-byte sectors. BINARY CDDA uses
 signed 16-bit little-endian samples, stereo, 44100 Hz. The reader streams
