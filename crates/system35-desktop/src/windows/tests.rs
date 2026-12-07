@@ -716,8 +716,13 @@ fn original_about_quit_confirmation_and_staff_easter_egg_are_modal() {
         )
         .unwrap();
         let helper = answer_dialog(&window, vec![IDOK]);
+        let sound_calls = testing::prompt_sound_count();
         send(&window, WM_COMMAND, 113, (0, 0));
         helper.join().unwrap();
+        assert!(
+            testing::prompt_sound_count() > sound_calls,
+            "the actual MessageBox must pass through the silent import"
+        );
         for _ in 0..2 {
             let helper = answer_dialog(&window, vec![IDNO]);
             assert!(!window.request_close().unwrap());

@@ -100,6 +100,21 @@ fn malformed_offsets_dimensions_counts_and_overlaps_are_bounded() {
 }
 
 #[test]
+fn overlapping_blocks_are_rejected_even_when_the_embedded_block_is_valid() {
+    let mut bytes = fixture();
+    // An empty array block is independently valid inside the zeroed scalar
+    // payload. Only the outer block-disjointness check can reject this alias.
+    let inside_variables = 512u32;
+    bytes[512..528].fill(0);
+    put(&mut bytes, 160, inside_variables);
+    put(&mut bytes, 164, 16);
+    assert_eq!(
+        Save::read(&bytes).unwrap_err(),
+        Error::Bounds("overlapping blocks")
+    );
+}
+
+#[test]
 fn malformed_stack_lengths_tags_and_counters_are_rejected() {
     let original = fixture();
     let t = u32::from_le_bytes(original[168..172].try_into().unwrap()) as usize;

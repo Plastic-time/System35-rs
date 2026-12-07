@@ -30,6 +30,8 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 mod menu;
+#[cfg(any(test, feature = "testing"))]
+mod prompt_sound;
 
 use super::{Error, Pump};
 
@@ -186,6 +188,7 @@ fn prepare_thread() -> Result<(), Error> {
                     unsafe { SetThreadDesktop(*desktop as *mut c_void) },
                     "SetThreadDesktop",
                 )?;
+                prompt_sound::silence()?;
             }
             // SAFETY: thread id 0 selects the calling thread; no pointers are passed.
             check(unsafe { ImmDisableIME(0) }, "ImmDisableIME")?;
@@ -1183,6 +1186,10 @@ pub mod testing {
     /// The HWND is valid only while its Window remains open on its GUI thread.
     pub fn window_handle(window: &Window) -> usize {
         window.events.handle.get() as usize
+    }
+    /// System prompt sounds intercepted inside this isolated test process.
+    pub fn prompt_sound_count() -> usize {
+        super::prompt_sound::count()
     }
 
     /// Answer only the launched child's Yes/No dialog on a validated hidden

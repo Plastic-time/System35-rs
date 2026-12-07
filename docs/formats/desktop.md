@@ -202,6 +202,12 @@ that is invalid or unavailable remains a test failure. Ordinary play uses the
 calling thread's desktop when the variable is absent. IME is disabled
 on the GUI thread and detached from the game window.
 
+Testing builds also intercept Windows prompt sounds inside the isolated
+process. MessageBox does not use the game's audio capture sink. Its flags
+and visuals stay intact; no system volume or audio session is changed.
+The current OS's actual About dialog is checked against the intercepted
+call counter. This does not establish the routes of other Windows builds.
+
 ## Application menus
 
 **Observed:** the normal menu resource is `SETSYSTEM1`; resources 256 and
