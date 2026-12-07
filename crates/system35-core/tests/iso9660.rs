@@ -37,10 +37,8 @@ fn raw_and_cooked_files_read_across_sectors_without_headers_or_neighbours() {
         assert_eq!(parsed.encoding, NameEncoding::Primary);
         assert_eq!(parsed.entries.len(), 2);
         let entry = &parsed.entries[1];
-        assert_eq!(
-            entry.components,
-            [b"GAMEDATA".to_vec(), b"TESTSA.ALD".to_vec()]
-        );
+        assert_eq!(parsed.path(1), [&b"GAMEDATA"[..], b"TESTSA.ALD"]);
+        assert_eq!(entry.parent, Some(0));
         let sectors = SectorReader::new(Cursor::new(bytes), layout).unwrap();
         let mut file = FileReader::new(sectors, entry.offset, entry.length).unwrap();
         let mut actual = Vec::new();
@@ -71,15 +69,15 @@ fn joliet_wins_over_primary_and_versions_and_empty_extensions_are_removed() {
     fixture::number32(&mut image[16 * 2048 + 158..16 * 2048 + 166], 22);
     let parsed = open(image, false).unwrap();
     assert_eq!(parsed.encoding, NameEncoding::Joliet);
-    assert_eq!(parsed.entries[1].components[1], b"ExampleSA.ALD");
+    assert_eq!(parsed.entries[1].name, b"ExampleSA.ALD");
     let parsed = open(fixture::image(&[(b"NAME.;12", b"x")], false), false).unwrap();
-    assert_eq!(parsed.entries[1].components[1], b"NAME");
+    assert_eq!(parsed.entries[1].name, b"NAME");
 }
 #[test]
 fn primary_names_keep_shift_jis_bytes_including_a_backslash_trail_byte() {
     let image = fixture::image(&[(b"\x83\x5cSA.ALD;1", b"x")], false);
     assert_eq!(
-        open(image, false).unwrap().entries[1].components[1],
+        open(image, false).unwrap().entries[1].name,
         b"\x83\x5cSA.ALD"
     );
 }

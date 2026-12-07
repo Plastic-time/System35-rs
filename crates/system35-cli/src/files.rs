@@ -131,15 +131,16 @@ impl GameFiles {
             let layout = Layout::from_cue(&sheet, track.number, file.metadata()?.len())?;
             let parsed = Image::read(&mut SectorReader::new(file, layout)?)?;
             let gamedata = parsed.entries.iter().any(|e| {
-                e.directory
-                    && e.components.len() == 1
-                    && e.components[0].eq_ignore_ascii_case(b"GAMEDATA")
+                e.directory && e.parent.is_none() && e.name.eq_ignore_ascii_case(b"GAMEDATA")
             });
             let mut entries = Vec::new();
-            for entry in parsed.entries.iter().filter(|e| !e.directory) {
-                let components: Vec<_> = entry
-                    .components
-                    .iter()
+            for (index, entry) in parsed.entries.iter().enumerate() {
+                if entry.directory {
+                    continue;
+                }
+                let components: Vec<_> = parsed
+                    .path(index)
+                    .into_iter()
                     .map(|c| decode_name(c, parsed.encoding))
                     .collect::<Result<_>>()?;
                 let name = match components.as_slice() {

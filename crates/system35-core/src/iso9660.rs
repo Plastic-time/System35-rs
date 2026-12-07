@@ -247,8 +247,12 @@ pub enum NameEncoding {
 
 #[derive(Clone, Debug)]
 pub struct Entry {
-    /// One identifier per directory, without a version suffix or trailing dot.
-    pub components: Vec<Vec<u8>>,
+    /// The identifier, without a version suffix or trailing dot.
+    pub name: Vec<u8>,
+    /// The index of the containing directory in [`Image::entries`]; `None`
+    /// in the root directory. Each entry keeps only its own name, so the
+    /// parsed tree never grows beyond the identifiers it read.
+    pub parent: Option<usize>,
     pub offset: u64,
     pub length: u64,
     pub directory: bool,
@@ -262,6 +266,19 @@ pub struct Image {
 }
 
 impl Image {
+    /// The identifiers from the root down to entry `index`.
+    pub fn path(&self, index: usize) -> Vec<&[u8]> {
+        let mut path = Vec::new();
+        let mut next = Some(index);
+        while let Some(at) = next {
+            let entry = &self.entries[at];
+            path.push(entry.name.as_slice());
+            next = entry.parent;
+        }
+        path.reverse();
+        path
+    }
+
     pub fn read(reader: &mut (impl Read + Seek)) -> Result<Self, Error> {
         let available = reader.seek(SeekFrom::End(0))?;
         let mut primary = None;
@@ -325,11 +342,13 @@ impl Image {
             entries: Vec::new(),
             volume_bytes,
         };
-        let mut directories = vec![(root, Vec::<Vec<u8>>::new())];
+        // (directory, its index in `entries`, its depth)
+        let mut directories = vec![(root, None::<usize>, 0_usize)];
         let mut seen = BTreeSet::new();
         let mut total = 0_u64;
         let entry_limit = MAX_ENTRIES.min((volume_bytes / 34) as usize);
-        while let Some((directory, parent)) = directories.pop() {
+        let depth_limit = MAX_DEPTH.min((volume_bytes / BLOCK_BYTES) as usize);
+        while let Some((directory, parent, depth)) = directories.pop() {
             if !seen.insert(directory.offset) {
                 return Err(Error::Malformed("directory cycle or shared extent"));
             }
@@ -370,14 +389,15 @@ impl Image {
                 if image.entries.len() >= entry_limit {
                     return Err(Error::Limit("directory entries"));
                 }
-                let mut components = parent.clone();
-                components.push(name);
-                if components.len() > MAX_DEPTH.min((volume_bytes / BLOCK_BYTES) as usize) {
+                if depth + 1 > depth_limit {
                     return Err(Error::Limit("directory depth"));
                 }
-                entry.components = components.clone();
+                entry.name = name;
+                entry.parent = parent;
                 if entry.directory {
-                    directories.push((entry.clone(), components));
+                    let mut listing = entry.clone();
+                    listing.name = Vec::new();
+                    directories.push((listing, Some(image.entries.len()), depth + 1));
                 }
                 image.entries.push(entry);
             }
@@ -420,7 +440,8 @@ fn record(raw: &[u8], available: u64) -> Result<Entry, Error> {
     let length = u64::from(both32(&raw[10..18])?);
     range(offset, length, available)?;
     Ok(Entry {
-        components: Vec::new(),
+        name: Vec::new(),
+        parent: None,
         offset,
         length,
         directory: raw[25] & 2 != 0,
