@@ -159,6 +159,18 @@ fn malformed_records_and_extents_return_typed_errors() {
     assert!(SectorReader::new(Cursor::new(vec![0; 1]), layout(false, image.len())).is_err());
 }
 #[test]
+fn one_raw_read_across_a_sector_boundary_skips_the_next_header() {
+    // A single large read must stop at each 2048-byte block, so the next
+    // raw sector's sync and header bytes never reach the caller.
+    let cooked: Vec<_> = (0..3 * 2048).map(|n| (n % 253) as u8).collect();
+    let raw = fixture::raw(&cooked, 0, 0);
+    let mut sectors = SectorReader::new(Cursor::new(raw), layout(true, 3 * 2352)).unwrap();
+    sectors.seek(SeekFrom::Start(2040)).unwrap();
+    let mut out = [0; 2100];
+    sectors.read_exact(&mut out).unwrap();
+    assert_eq!(out[..], cooked[2040..4140]);
+}
+#[test]
 fn partly_overlapping_directory_extents_are_rejected() {
     // GAMEDATA covers blocks 21 and 22; a sibling directory starts inside it.
     // Overlaps would let directory reads exceed the volume.
