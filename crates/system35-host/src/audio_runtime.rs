@@ -170,8 +170,7 @@ impl Mixer {
     }
 
     pub fn apply(&mut self, event: Trace, pcm: Option<Arc<Pcm>>) -> io::Result<()> {
-        let music = matches!(event.source, Some(Source::Cd(_)))
-            || matches!(event.command.bytes(), b"SS" | b"SF" | b"SL");
+        let music = is_music(&event);
         match event.action {
             Action::Play => {
                 let voice = if let Some(pcm) = pcm {
@@ -671,10 +670,6 @@ impl AudioRuntime {
         }
         self.check()
     }
-    pub fn synchronize(&mut self) -> io::Result<()> {
-        self.flush()
-    }
-
     /// Dispatch at most one posted effect OPEN, CLOSE or DONE. Empty queues do not
     /// send a worker message; querying or flushing does not call this method.
     pub fn pump(&mut self, milliseconds: u64) -> io::Result<()> {
@@ -728,9 +723,6 @@ impl AudioRuntime {
                 .map_err(|_| io::Error::other("audio worker panicked"))??;
         }
         self.check_error()
-    }
-    pub fn join(&mut self) -> io::Result<()> {
-        self.finish()
     }
 
     fn send(&self, message: Message) -> io::Result<()> {
@@ -801,29 +793,18 @@ fn work(
     let mut output = [[0; 2]; CHUNK_FRAMES];
     let origin = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        let mut queued = sink.queued_frames()?;
-        if queued > MAX_QUEUED_FRAMES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "audio sink queue exceeds half a second",
-            ));
-        }
-        let mut playhead = mixer.position.saturating_sub(queued);
-        effect.observe(playhead)?;
-        for (event, pcm) in mixer.notifications(playhead)? {
-            sink.event(&event)?;
-            if event.action == Action::Repeat && !matches!(event.source, Some(Source::Cd(_))) {
-                sink.source(&event, &pcm)?;
-            }
-        }
-        publish(shared, &mixer, &mut effect, playhead)?;
-        let message = match receiver.recv_timeout(Duration::from_millis(
-            if queued < TARGET_QUEUED_FRAMES && has_physical_voices(&mixer, &effect) {
-                0
-            } else {
-                2
-            },
-        )) {
+        let mut queued = follow_output(sink, &mut mixer, &mut effect, shared)?;
+        let mut playhead;
+        // Refill at once when short, poll while the queue drains, and only
+        // check for stop requests while nothing is playing.
+        let wait = if !has_physical_voices(&mixer, &effect) {
+            20
+        } else if queued < TARGET_QUEUED_FRAMES {
+            0
+        } else {
+            2
+        };
+        let message = match receiver.recv_timeout(Duration::from_millis(wait)) {
             Ok(message) => Some(message),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -971,6 +952,33 @@ fn work(
     Ok(())
 }
 
+/// Advance to the consumed playhead: deliver voice notifications and publish
+/// the snapshot. Returns the frames still queued in the sink.
+fn follow_output(
+    sink: &mut dyn OutputSink,
+    mixer: &mut Mixer,
+    effect: &mut EffectPlayback,
+    shared: &Mutex<Shared>,
+) -> io::Result<u64> {
+    let queued = sink.queued_frames()?;
+    if queued > MAX_QUEUED_FRAMES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "audio sink queue exceeds half a second",
+        ));
+    }
+    let playhead = mixer.position.saturating_sub(queued);
+    effect.observe(playhead)?;
+    for (event, pcm) in mixer.notifications(playhead)? {
+        sink.event(&event)?;
+        if event.action == Action::Repeat && !matches!(event.source, Some(Source::Cd(_))) {
+            sink.source(&event, &pcm)?;
+        }
+    }
+    publish(shared, mixer, effect, playhead)?;
+    Ok(queued)
+}
+
 fn feed(
     sink: &mut dyn OutputSink,
     mixer: &mut Mixer,
@@ -1012,24 +1020,7 @@ fn load_while_playing(
         let mut output = [[0; 2]; CHUNK_FRAMES];
         while !loading.is_finished() {
             if !stop.load(Ordering::Acquire) {
-                let queued = sink.queued_frames()?;
-                if queued > MAX_QUEUED_FRAMES {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "audio sink queue exceeds half a second",
-                    ));
-                }
-                let playhead = mixer.position.saturating_sub(queued);
-                effect.observe(playhead)?;
-                for (event, pcm) in mixer.notifications(playhead)? {
-                    sink.event(&event)?;
-                    if event.action == Action::Repeat
-                        && !matches!(event.source, Some(Source::Cd(_)))
-                    {
-                        sink.source(&event, &pcm)?;
-                    }
-                }
-                publish(shared, mixer, effect, playhead)?;
+                let queued = follow_output(sink, mixer, effect, shared)?;
                 feed(sink, mixer, effect, queued, &mut output)?;
             }
             thread::sleep(Duration::from_millis(1));
