@@ -256,7 +256,8 @@ The disc reader finds the distribution's CUE and all 28 audio tracks.
 
 The headless audio regression pins 32 events, including virtual completion
 notifications, with SHA-256
-`3dcb2c1856eb9bb1ae247c94a072cce8ffa9174b5bfe3b250b8dc5c40ef94095`.
+`820d0535c074884dfcaf8ff37393c027e41463dd59f33c1562b6d4fb5d159238`.
+Effect completion is timestamped when the queued message is dispatched.
 This is a deterministic VM clock fingerprint, not an endpoint recording
 or a claim that independent real-time runs have equal timestamps.
 See [audio sources, commands and output](../formats/audio.md).
