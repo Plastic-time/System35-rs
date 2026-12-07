@@ -5,7 +5,7 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M5 saves, menus and settings are implemented and awaiting review.
+**Status:** M5 saves, menus and settings are done. Next: M6, a full playthrough.
 Windows `play` opens a
 resizable window with mouse input, timed palette fades, reveals and waits.
 It plays the game's WAV effects and the CD music from the player's own disc
@@ -46,7 +46,7 @@ The desktop dependency is optional; headless builds use `--no-default-features`.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
 5. **M4 audio (done)**: PCM effects, CD tracks, ripped music and software mixing.
-6. **M5 saves, menus, settings (review pending)**: compatible ASD files, native menus and file-based settings.
+6. **M5 saves, menus, settings (done)**: compatible ASD files, native menus and file-based settings.
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
 
 ## Documentation
