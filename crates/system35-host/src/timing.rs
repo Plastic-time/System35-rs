@@ -103,6 +103,9 @@ impl CursorMotion {
 
 /// Clock, input and presentation services for an animated drawing command.
 pub trait AnimationHost {
+    fn capture_source(&mut self, _: &Surface, _: &Palette, _: Rect) -> Result<(), Error> {
+        Ok(())
+    }
     fn ticks(&self) -> u32;
     fn present(&mut self, frame: &Frame) -> Result<(), Error>;
     /// Wait while `ticks() < deadline`, using the native unsigned comparison.

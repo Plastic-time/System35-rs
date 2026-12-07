@@ -246,6 +246,14 @@ impl GameFiles {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
+    #[cfg(any(feature = "desktop", test))]
+    pub fn save_directory(&self) -> PathBuf {
+        if self.cue.is_some() {
+            self.directory.join("savedata")
+        } else {
+            self.directory.clone()
+        }
+    }
     pub fn music(&self) -> Option<&Path> {
         self.cue.as_deref()
     }
@@ -270,11 +278,14 @@ impl GameFiles {
         }
     }
     #[cfg(feature = "desktop")]
-    pub fn wait_marker(&self, override_path: Option<&Path>) -> Result<[u8; 32]> {
-        let read = |file: GameFile| -> Result<[u8; 32]> {
+    pub fn runtime_assets(
+        &self,
+        override_path: Option<&Path>,
+    ) -> Result<system35_host::runtime::Assets> {
+        let read = |file: GameFile| -> Result<system35_host::runtime::Assets> {
             let mut bytes = Vec::new();
             file.take(274433).read_to_end(&mut bytes)?;
-            system35_host::runtime::wait_marker(&bytes).map_err(|_| "expected Japanese System 3.5 runtime (SHA-256 ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811)".into())
+            system35_host::runtime::assets(&bytes).map_err(|_| "expected Japanese System 3.5 runtime (SHA-256 ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811)".into())
         };
         if let Some(path) = override_path {
             return read(GameFile::Folder(File::open(path)?));
@@ -533,10 +544,14 @@ mod tests {
         );
         fs::write(temp.0.join("DISC.img"), &image).unwrap();
         let cue = temp.0.join("DISC.cue");
-        fs::write(&cue, "FILE DISC.img BINARY
+        fs::write(
+            &cue,
+            "FILE DISC.img BINARY
 TRACK 1 MODE1/2048
 INDEX 1 00:00:00
-").unwrap();
+",
+        )
+        .unwrap();
         let error = GameFiles::open(&cue).unwrap_err().to_string();
         assert!(error.contains("duplicate game file name"), "{error}");
 
@@ -614,7 +629,8 @@ INDEX 1 00:00:00
         assert_eq!(bytes(&files, "SYSTEM35.EXE"), b"override");
         assert!(
             files
-                .wait_marker(None)
+                .runtime_assets(None)
+                .map(|assets| assets.marker)
                 .unwrap_err()
                 .to_string()
                 .contains("--runtime")
@@ -623,7 +639,8 @@ INDEX 1 00:00:00
         fs::write(&explicit, b"explicit").unwrap();
         assert!(
             files
-                .wait_marker(Some(&explicit))
+                .runtime_assets(Some(&explicit))
+                .map(|assets| assets.marker)
                 .unwrap_err()
                 .to_string()
                 .contains("expected Japanese System 3.5")

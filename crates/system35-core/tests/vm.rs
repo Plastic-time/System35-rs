@@ -21,6 +21,40 @@ impl Host for Clock {
 }
 
 #[test]
+fn cancelled_zz0_continues_after_the_command_and_a_confirmed_quit_halts() {
+    struct Questions {
+        clock: Clock,
+        count: usize,
+    }
+    impl Host for Questions {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            self.clock.ticks()
+        }
+        fn advance(&mut self, n: u32) {
+            self.clock.advance(n);
+        }
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn request_quit(&mut self) -> Result<bool, ErrorKind> {
+            self.count += 1;
+            Ok(self.count == 2)
+        }
+    }
+    let bytes = page(0, b"ZZ\0!\x8a\x47\x7fZZ\0!\x8a\x49\x7f");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(20).unwrap();
+    let mut host = Questions {
+        clock: Clock::default(),
+        count: 0,
+    };
+    while vm.step(&page, &mut host).unwrap() != Event::Halt {}
+    assert_eq!(host.count, 2);
+    assert_eq!(vm.variable(10).unwrap(), 7);
+}
+
+#[test]
 fn y3_uses_the_hosts_wait_result_and_mode_changes_preserve_v0() {
     struct Wait {
         clock: Clock,
@@ -729,8 +763,29 @@ fn fresh_save_queries_leave_lp_destination_and_zero_lt_and_qt_spans() {
             .iter()
             .filter(|c| c.stubbed == 1)
             .count(),
-        3
+        0
     );
+}
+
+#[test]
+fn resolving_a_page_entry_uses_its_header_without_executing_it() {
+    let bytes = page(0, b"ZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    assert!(vm.save_bytes().is_err());
+    vm.enter_page(&page).unwrap();
+    assert_eq!(vm.offset(), Some(page.header.header_size));
+    assert_eq!(vm.coverage().instructions, 0);
+    assert_eq!(
+        system35_core::asd::Save::read(&vm.save_bytes().unwrap())
+            .unwrap()
+            .pc,
+        page.header.header_size
+    );
+    assert!(matches!(
+        vm.step(&page, &mut Clock::default()).unwrap(),
+        Event::Halt
+    ));
 }
 
 #[test]

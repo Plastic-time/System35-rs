@@ -15,7 +15,8 @@ pub(super) struct Memory {
     pub values: Vec<u16>,
     pub aliases: Vec<Option<Alias>>,
     pub arrays: [Vec<u16>; 256],
-    pub strings: Vec<Vec<u8>>,
+    pub strings: Vec<[u8; STRING_BYTES]>,
+    pub saved_arrays: [bool; 256],
 }
 
 pub(super) fn filled<T: Clone>(count: usize, value: T) -> Result<Vec<T>, ErrorKind> {
@@ -42,15 +43,12 @@ impl Memory {
         for (destination, source) in arrays.iter_mut().zip(&self.arrays) {
             *destination = copied(source)?;
         }
-        let mut strings = filled(self.strings.len(), Vec::new())?;
-        for (destination, source) in strings.iter_mut().zip(&self.strings) {
-            *destination = copied(source)?;
-        }
         Ok(Self {
             values: copied(&self.values)?,
             aliases: copied(&self.aliases)?,
             arrays,
-            strings,
+            strings: copied(&self.strings)?,
+            saved_arrays: self.saved_arrays,
         })
     }
     pub fn write_words_before(&mut self, index: u16, words: &[u16]) -> Result<(), ErrorKind> {
@@ -73,7 +71,8 @@ impl Memory {
             values: filled(VARIABLES, 0)?,
             aliases: filled(VARIABLES, None)?,
             arrays: std::array::from_fn(|_| Vec::new()),
-            strings: filled(STRINGS, Vec::new())?,
+            strings: filled(STRINGS, [0; STRING_BYTES])?,
+            saved_arrays: [false; 256],
         })
     }
 
@@ -204,7 +203,7 @@ impl Memory {
     pub fn string(&self, slot: u16) -> Result<&[u8], ErrorKind> {
         slot.checked_sub(1)
             .and_then(|slot| self.strings.get(usize::from(slot)))
-            .map(Vec::as_slice)
+            .map(|bytes| &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())])
             .ok_or(ErrorKind::Bounds("string slot"))
     }
 
@@ -216,11 +215,8 @@ impl Memory {
             .checked_sub(1)
             .and_then(|slot| self.strings.get_mut(usize::from(slot)))
             .ok_or(ErrorKind::Bounds("string slot"))?;
-        destination.clear();
-        destination
-            .try_reserve_exact(bytes.len())
-            .map_err(|_| ErrorKind::Allocation("string slot"))?;
-        destination.extend_from_slice(bytes);
+        destination[..bytes.len()].copy_from_slice(bytes);
+        destination[bytes.len()] = 0;
         Ok(())
     }
 

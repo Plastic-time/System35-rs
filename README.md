@@ -5,7 +5,8 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M4 audio done. Windows `play` opens a
+**Status:** M5 saves, menus and settings are implemented and awaiting review.
+Windows `play` opens a
 resizable window with mouse input, timed palette fades, reveals and waits.
 It plays the game's WAV effects and the CD music from the player's own disc
 image or ripped tracks, found automatically, with no mounted drive or other
@@ -17,7 +18,11 @@ The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
 scenarios in the terminal. Both Japanese sets reach the first menu and one
 subsequent turn. `render` writes indexed PNG frames with native GDI text.
 Twelve stable opening/menu/map frames match the original pixel for pixel.
-Persistent saves, settings and a complete playthrough remain incomplete.
+The native menu bar, dialogs and settings are available. Saves use the
+original ASD format. Loose games save beside their ALDs; disc games use
+`savedata` beside the CUE. Settings use a text file there, without registry
+access. See [saves and settings](docs/formats/asd.md).
+A complete playthrough remains incomplete.
 See [Milestones](#milestones).
 
 System35-rs contains engine code only. It ships no game data. To play, point it
@@ -41,7 +46,7 @@ The desktop dependency is optional; headless builds use `--no-default-features`.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
 5. **M4 audio (done)**: PCM effects, CD tracks, ripped music and software mixing.
-6. **M5 saves, menus, settings.**
+6. **M5 saves, menus, settings (review pending)**: compatible ASD files, native menus and file-based settings.
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
 
 ## Documentation

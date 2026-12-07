@@ -202,9 +202,46 @@ that is invalid or unavailable remains a test failure. Ordinary play uses the
 calling thread's desktop when the variable is absent. IME is disabled
 on the GUI thread and detached from the game window.
 
-**Incomplete:** fullscreen and alternate window modes; the native menu
-bar and settings dialogs; the original icon and custom cursors; palette
-devices; the application-menu skip flag at `0x438324` (affecting A and
-IK0, toggled at `0x411252`); other runtime builds; and physical-device input on a visible
+## Application menus
+
+**Observed:** the normal menu resource is `SETSYSTEM1`; resources 256 and
+257 select fullscreen and fixed-window variants. The pinned runtime also
+supplies its icon, ANSI message strings and staff dialog 6. The player reads
+these resources as data after verifying the entire executable; they are
+not bundled or extracted to the game directory. The menu adds 20 pixels
+on the tested desktop while preserving the 640×400 game client.
+
+| Command IDs | Native behavior (`0x410D23`) |
+|---|---|
+| 0..7 | 50%, 75%, 100%, 125%, 150%, 160%, 200%, 250% |
+| 20 | Indexed DIB export, `0x4196B9`: ALCG0000.BMP through ALCG9999.BMP |
+| 101 | Toggle skip until the next choice; A skips waiting, IK0 returns 0; IK1/2/3 and a new choice reset it |
+| 102, 114, 115 | Resizable, fullscreen, fixed window; `0x41190B` |
+| 112 | Post WM_CLOSE |
+| 113 | Native version message box |
+| 501, 503, 504 | Enable automatic cursor motion with 2, 8 or 16 tick steps |
+| 502 | Disable automatic cursor motion, retaining the count |
+| 1100, 1101+ | Default font, then enumerated Japanese faces; `0x410C31`, `0x410C9D` |
+| 444 | Staff dialog after two cancelled quit questions; `0x410B7C` |
+
+**Observed:** normal menu items do not gain checkmarks when selected.
+The current window-mode entry is disabled by its resource. Fullscreen
+disables scaling and exposes the menu at y=0; attaching it reduces the
+client height by 20 pixels. Deactivation returns to the remembered windowed
+type. No accelerator resource exists; Windows handles menu mnemonics.
+Font enumeration selects charset 128 and excludes vertical `@` faces.
+Debug items 1000..1003 and debug dialogs remain hidden in normal startup.
+
+**Derived host boundary:** fullscreen uses a black owned popup and a
+centered game popup. No display-mode, system-palette, cursor-clip or desktop
+setting changes occur. Menu geometry and controls are Windows-drawn.
+The native ANSI text is passed to the same ANSI APIs, including its
+code-page-dependent appearance. The game-drawn menus remain indexed
+pixels. Image export uses the DIB palette and bottom-up 8-bit rows, including
+the native lack of row padding. Settings and save locations are documented
+in [ASD saves and settings](asd.md).
+
+**Incomplete:** custom cursors; palette devices; other runtime builds;
+and physical-device input on a visible
 desktop or at a DPI other than 96. Matching synthetic window messages
 does not establish those paths.

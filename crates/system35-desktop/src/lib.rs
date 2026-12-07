@@ -12,7 +12,7 @@ mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
 #[cfg(windows)]
-pub use windows::{Window, attach_terminal, show_error, ticks};
+pub use windows::{Window, attach_terminal, local_time, show_error, ticks};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -64,6 +64,30 @@ mod unsupported {
     pub struct Window(PhantomData<Rc<()>>);
 
     impl Window {
+        pub fn with_ui(
+            _: system35_host::runtime::Ui,
+            _: system35_host::settings::Settings,
+            _: std::path::PathBuf,
+        ) -> Result<Self, Error> {
+            Err(Error::WindowsOnly)
+        }
+        pub fn take_font(&self) -> Option<String> {
+            None
+        }
+        pub fn set_capture_source(&self, _: Frame) {}
+        pub fn persistence_notice(&self, message: &str) {
+            eprintln!("notice: {message}");
+        }
+        pub fn request_close(&self) -> Result<bool, Error> {
+            Err(Error::WindowsOnly)
+        }
+        pub fn skip(&self) -> bool {
+            false
+        }
+        pub fn set_skip(&self, _: bool) {}
+        pub fn cursor_steps(&self) -> Option<u16> {
+            Some(8)
+        }
         pub fn new() -> Result<Self, Error> {
             Err(Error::WindowsOnly)
         }

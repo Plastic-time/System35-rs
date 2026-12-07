@@ -489,3 +489,256 @@ fn window_replaces_and_releases_gdi_buffers() {
         assert_eq!(count(), baseline);
     });
 }
+
+fn ui_assets() -> Option<system35_host::runtime::Ui> {
+    let Some(path) = std::env::var_os("SYSTEM35_RUNTIME") else {
+        eprintln!("SKIP menus: SYSTEM35_RUNTIME is not set");
+        return None;
+    };
+    Some(
+        system35_host::runtime::assets(&std::fs::read(path).unwrap())
+            .unwrap()
+            .ui,
+    )
+}
+struct UiDirectory(std::path::PathBuf);
+impl UiDirectory {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "system35-menu-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for UiDirectory {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn original_menu_keeps_client_pixels_and_maps_all_settings_commands() {
+    let Some(assets) = ui_assets() else {
+        return;
+    };
+    on_hidden_desktop(move || {
+        let directory = UiDirectory::new();
+        {
+            let window = Window::with_ui(
+                assets,
+                system35_host::settings::Settings::default(),
+                directory.0.clone(),
+            )
+            .unwrap();
+            window.pump().unwrap();
+            assert_eq!(client_size(&window), (640, 400));
+            // SAFETY: all queried menus belong to the live, owned HWND.
+            unsafe {
+                let menu = GetMenu(window.handle().unwrap());
+                assert!(!menu.is_null());
+                assert_eq!(GetMenuItemCount(menu), 4);
+                assert_eq!(GetMenuState(menu, 1000, MF_BYCOMMAND), u32::MAX);
+                assert_eq!(GetMenuState(menu, 444, MF_BYCOMMAND), u32::MAX);
+            }
+            window.present(&frame(640, 400)).unwrap();
+            for (id, steps) in [(501, Some(2)), (504, Some(16)), (502, None), (503, Some(8))] {
+                send(&window, WM_COMMAND, id, (0, 0));
+                assert_eq!(window.cursor_steps(), steps);
+            }
+            send(&window, WM_COMMAND, 1, (0, 0));
+            assert_eq!(client_size(&window), (480, 300));
+            send(&window, WM_COMMAND, 2, (0, 0));
+            assert_eq!(client_size(&window), (640, 400));
+            send(&window, WM_COMMAND, 115, (0, 0));
+            assert_eq!(client_size(&window), (640, 400));
+            // SAFETY: style reads borrow the owned HWND without retaining it.
+            assert_eq!(
+                // SAFETY: style reads borrow the owned HWND.
+                unsafe { GetWindowLongPtrW(window.handle().unwrap(), GWL_STYLE) } as u32
+                    & !WS_VISIBLE,
+                0x04cb0000
+            );
+            send(&window, WM_COMMAND, 102, (0, 0));
+            assert_eq!(client_size(&window), (640, 400));
+            send(&window, WM_COMMAND, 114, (0, 0));
+            // SAFETY: the menu/style queries borrow the owned popup HWND.
+            unsafe {
+                assert!(GetMenu(window.handle().unwrap()).is_null());
+                assert_eq!(
+                    GetWindowLongPtrW(window.handle().unwrap(), GWL_STYLE) as u32,
+                    0x94000000
+                );
+            }
+            assert_eq!(client_size(&window), (640, 400));
+            send(&window, WM_MOUSEMOVE, 0, (1, 0));
+            // SAFETY: fullscreen's temporary menu belongs to this HWND.
+            assert!(!unsafe { GetMenu(window.handle().unwrap()) }.is_null());
+            assert_eq!(client_size(&window), (640, 380));
+            send(&window, WM_MOUSEMOVE, 0, (1, 100));
+            assert_eq!(client_size(&window), (640, 400));
+            send(&window, WM_ACTIVATEAPP, 0, (0, 0));
+            assert_eq!(client_size(&window), (640, 400));
+            send(&window, WM_COMMAND, 1100, (0, 0));
+            assert_eq!(window.take_font(), Some(String::new()));
+            assert_eq!(window.take_font(), None);
+            send(&window, WM_COMMAND, 101, (0, 0));
+            assert!(window.skip());
+            window.set_skip(false);
+            let helper = answer_dialog_owner(0, vec![IDOK]);
+            send(&window, WM_COMMAND, 20, (0, 0));
+            helper.join().unwrap();
+            let bitmap = std::fs::read(directory.0.join("ALCG0000.BMP")).unwrap();
+            assert_eq!(bitmap.len(), 257078);
+            assert_eq!(&bitmap[..2], b"BM");
+            assert_eq!(&bitmap[38..42], &72u32.to_le_bytes());
+            let mut current = frame(640, 400);
+            current.indices.fill(37);
+            window.set_capture_source(current);
+            window.set_frozen(true);
+            let helper = answer_dialog_owner(0, vec![IDOK]);
+            send(&window, WM_COMMAND, 20, (0, 0));
+            helper.join().unwrap();
+            let bitmap = std::fs::read(directory.0.join("ALCG0001.BMP")).unwrap();
+            assert!(bitmap[1078..].iter().all(|b| *b == 37));
+            send(&window, WM_COMMAND, 501, (0, 0));
+            send(&window, WM_COMMAND, 115, (0, 0));
+        }
+        let settings = system35_host::settings::Settings::read(&directory.0).unwrap();
+        assert_eq!(settings.auto_cursor_count, 2);
+        assert!(settings.auto_cursor);
+        assert_eq!(settings.window_type, 2);
+        let reopened =
+            Window::with_ui(ui_assets().unwrap(), settings, directory.0.clone()).unwrap();
+        assert_eq!(reopened.cursor_steps(), Some(2));
+        // SAFETY: the new HWND belongs to this test's joined GUI thread.
+        let style = unsafe { GetWindowLongPtrW(reopened.handle().unwrap(), GWL_STYLE) };
+        assert_eq!(style as u32 & !WS_VISIBLE, 0x04cb0000);
+    });
+}
+
+struct DialogSearch {
+    owner: usize,
+    found: usize,
+}
+unsafe extern "system" fn owned_dialog(hwnd: HWND, param: LPARAM) -> i32 {
+    // SAFETY: EnumThreadWindows supplies a live HWND and the writable stack
+    // search passed by answer_dialog; neither pointer escapes the callback.
+    unsafe {
+        let search = &mut *(param as *mut DialogSearch);
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+        if GetWindow(hwnd, GW_OWNER) as usize == search.owner
+            && name[..n.max(0) as usize] == [35, 51, 50, 55, 55, 48]
+        {
+            search.found = hwnd as usize;
+            return 0;
+        }
+    }
+    1
+}
+fn answer_dialog(window: &Window, ids: Vec<i32>) -> std::thread::JoinHandle<Vec<String>> {
+    answer_dialog_owner(window.handle().unwrap() as usize, ids)
+}
+fn answer_dialog_owner(owner: usize, ids: Vec<i32>) -> std::thread::JoinHandle<Vec<String>> {
+    // SAFETY: the thread id is only used to enumerate this test's GUI thread.
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut texts = Vec::new();
+        let mut previous = String::new();
+        for id in ids {
+            loop {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "owned dialog did not appear or advance"
+                );
+                let mut search = DialogSearch { owner, found: 0 };
+                // SAFETY: enumeration is limited to our known GUI thread;
+                // search lives through the call and records no borrowed data.
+                unsafe {
+                    EnumThreadWindows(
+                        tid,
+                        Some(owned_dialog),
+                        (&mut search as *mut DialogSearch) as LPARAM,
+                    );
+                }
+                if search.found != 0 {
+                    let hwnd = search.found as HWND;
+                    let mut text = [0u16; 2048];
+                    // SAFETY: the dialog and control are owned by this test;
+                    // the writable UTF-16 array has the supplied capacity.
+                    let n =
+                        unsafe { GetDlgItemTextW(hwnd, 444, text.as_mut_ptr(), text.len() as i32) };
+                    let text = String::from_utf16_lossy(&text[..n as usize]);
+                    // EnumThreadWindows may see a dialog before Windows has
+                    // created its child controls. Wait for the actual button.
+                    // SAFETY: the HWND was found on this test's GUI thread.
+                    let mut button = unsafe { GetDlgItem(hwnd, id) };
+                    // A task-modal, ownerless MessageBox can expose its sole
+                    // OK button as IDCANCEL on subsequent calls on Windows.
+                    if button.is_null() && owner == 0 && id == IDOK {
+                        // SAFETY: this is the same test-owned modal dialog.
+                        button = unsafe { GetDlgItem(hwnd, IDCANCEL) };
+                    }
+                    if !button.is_null() && (id != 445 || text != previous) {
+                        previous = text.clone();
+                        texts.push(text);
+                        // SAFETY: BM_CLICK is posted only to the identified
+                        // child of our modal dialog, with scalar parameters.
+                        unsafe {
+                            assert_ne!(PostMessageW(button, BM_CLICK, 0, 0), 0);
+                        }
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        texts
+    })
+}
+
+#[test]
+fn original_about_quit_confirmation_and_staff_easter_egg_are_modal() {
+    let Some(assets) = ui_assets() else {
+        return;
+    };
+    on_hidden_desktop(move || {
+        let directory = UiDirectory::new();
+        let window = Window::with_ui(
+            assets,
+            system35_host::settings::Settings::default(),
+            directory.0.clone(),
+        )
+        .unwrap();
+        let helper = answer_dialog(&window, vec![IDOK]);
+        send(&window, WM_COMMAND, 113, (0, 0));
+        helper.join().unwrap();
+        for _ in 0..2 {
+            let helper = answer_dialog(&window, vec![IDNO]);
+            assert!(!window.request_close().unwrap());
+            helper.join().unwrap();
+            assert!(window.pump().unwrap().open);
+        }
+        // SAFETY: the submenu query borrows only this test's owned HMENU.
+        assert_ne!(
+            // SAFETY: the submenu query borrows the test's live HWND/HMENU.
+            unsafe { GetMenuState(GetMenu(window.handle().unwrap()), 444, MF_BYCOMMAND) },
+            u32::MAX
+        );
+        let helper = answer_dialog(&window, vec![445; 5]);
+        send(&window, WM_COMMAND, 444, (0, 0));
+        let pages = helper.join().unwrap();
+        assert_eq!(pages.len(), 5);
+        assert!(pages.iter().all(|s| !s.is_empty()));
+        assert!(pages.windows(2).all(|p| p[0] != p[1]));
+        let helper = answer_dialog(&window, vec![IDYES]);
+        assert!(window.request_close().unwrap());
+        helper.join().unwrap();
+        assert!(!window.pump().unwrap().open);
+    });
+}

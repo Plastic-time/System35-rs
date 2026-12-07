@@ -56,6 +56,7 @@ pub struct Scene {
     text_size: u16,
     choice_size: u16,
     erase_after_menu: bool,
+    fixed_menu_height: bool,
     font_face: String,
     font: Option<font::Font>,
     missing_images: Vec<u16>,
@@ -100,6 +101,7 @@ impl Scene {
             choice_size: 16,
             // dword_4383A4 starts at 1; ZE 0 turns the clear off.
             erase_after_menu: true,
+            fixed_menu_height: false,
             font_face: "MS PGothic".to_owned(),
             font: None,
             missing_images: Vec::new(),
@@ -116,6 +118,39 @@ impl Scene {
 
     pub fn font_face(&self) -> &str {
         &self.font_face
+    }
+
+    /// LD restores only this serialized region, not the active windows,
+    /// their B2/B4 border flags, pixels, palette or the wait-marker colour.
+    pub fn restore_save(&mut self, bytes: &[u8; system35_core::asd::GRAPHICS_BYTES]) {
+        let get = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        self.choice_size = get(0);
+        self.text_size = get(2);
+        self.text_color = get(6) as u8;
+        self.choice_color = get(8) as u8;
+        self.choice_border = get(10) as u8;
+        self.choice_background = get(12) as u8;
+        self.text_border = get(14) as u8;
+        self.text_background = get(16) as u8;
+        for (table, windows) in [&mut self.choice_windows, &mut self.windows]
+            .into_iter()
+            .enumerate()
+        {
+            for (i, window) in windows.iter_mut().enumerate() {
+                let at = 20 + table * 101 * 16 + i * 16;
+                let x = get(at);
+                let y = get(at + 2);
+                let right = get(at + 4);
+                let bottom = get(at + 6);
+                window.rect = Rect::new(
+                    i32::from(x),
+                    i32::from(y),
+                    u32::from(right.wrapping_sub(x).wrapping_add(1)),
+                    u32::from(bottom.wrapping_sub(y).wrapping_add(1)),
+                );
+                window.save = get(at + 8) != 0;
+            }
+        }
     }
     pub fn surface(&self) -> &Surface {
         &self.surface
@@ -149,6 +184,11 @@ impl Scene {
             indices: self.surface.region(self.viewport)?,
             palette: self.displayed,
         })
+    }
+    pub fn capture_frame(&self) -> Result<Frame, Error> {
+        let mut frame = self.frame()?;
+        frame.palette = self.dib_palette;
+        Ok(frame)
     }
 
     /// Execute PF, PW or CE with the native intermediate drawing sequence.
@@ -231,6 +271,8 @@ impl Scene {
                             self.viewport,
                             &regions[..count],
                         )?;
+                    } else {
+                        host.capture_source(&self.surface, &self.dib_palette, self.viewport)?;
                     }
                     if !step.final_copy {
                         let deadline = start.wrapping_add(step.wait_until_ms);
@@ -397,6 +439,7 @@ impl Scene {
             (b"ZM", &[size]) if size > 0 && size <= 255 => self.text_size = size,
             (b"ZS", &[size]) if size > 0 && size <= 255 => self.choice_size = size,
             (b"ZE", &[erase]) => self.erase_after_menu = erase != 0,
+            (b"ZF", &[fixed]) => self.fixed_menu_height = fixed != 0,
             (b"Y", &[1, keep]) => self.clear_message(keep == 0)?,
             (b"A", &[]) => {
                 self.clear_message(true)?;
@@ -530,10 +573,12 @@ impl Scene {
             return Err(Error::Bounds("menu option count"));
         }
         let mut region = self.choice.rect;
-        region.height = (options.len() as u32)
-            .checked_mul(u32::from(self.choice_size) + 4)
-            .and_then(|height| height.checked_add(1))
-            .ok_or(Error::Bounds("menu height"))?;
+        if !self.fixed_menu_height {
+            region.height = (options.len() as u32)
+                .checked_mul(u32::from(self.choice_size) + 4)
+                .and_then(|height| height.checked_add(1))
+                .ok_or(Error::Bounds("menu height"))?;
+        }
         let saved = expand(region, self.choice.border)?;
         self.save(saved)?;
         self.menu_region = Some(saved);
@@ -562,6 +607,9 @@ impl Scene {
 
     pub fn menu_geometry(&self) -> (Rect, u16) {
         (self.choice.rect, self.choice_size + 4)
+    }
+    pub fn fixed_menu_height(&self) -> bool {
+        self.fixed_menu_height
     }
 
     /// Erase the old outlines with the menu background before drawing new ones.

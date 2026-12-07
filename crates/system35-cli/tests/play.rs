@@ -3,6 +3,47 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+trait TestOutput {
+    fn test_output(&mut self) -> std::io::Result<Output>;
+}
+impl TestOutput for Command {
+    fn test_output(&mut self) -> std::io::Result<Output> {
+        #[cfg(all(windows, feature = "testing"))]
+        if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_some() {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            };
+            use std::time::{Duration, Instant};
+            let mut child = self
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            let pid = child.id();
+            let done = Arc::new(AtomicBool::new(false));
+            let stop = done.clone();
+            let helper = std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    system35_desktop::testing::answer_quit(pid).unwrap();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(60);
+            while child.try_wait()?.is_none() {
+                if Instant::now() >= until {
+                    child.kill()?;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done.store(true, Ordering::Relaxed);
+            helper.join().unwrap();
+            return child.wait_with_output();
+        }
+        self.output()
+    }
+}
+
 /// The player executable a user double-clicks.
 #[cfg(windows)]
 fn player() -> std::ffi::OsString {
@@ -18,7 +59,7 @@ fn play(path: &Path, args: &[&str]) -> Output {
     .arg("play")
     .arg(path)
     .args(args)
-    .output()
+    .test_output()
     .unwrap()
 }
 
@@ -58,7 +99,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     let Some(runtime) = window_runtime() else {
         return;
     };
-    let control = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7fZZ\0");
+    let control = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7f!\x8a\x47\x7fQD\x41\x7fZZ\0");
     let mut wave = b"RIFF".to_vec();
     wave.extend(44_u32.to_le_bytes());
     wave.extend(b"WAVEfmt ");
@@ -104,7 +145,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
         .current_dir(&disc)
         .env("SYSTEM35_AUDIO_CAPTURE", &capture)
         .env("SYSTEM35_AUDIO_CAPTURE_MUSIC", "1")
-        .output()
+        .test_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -128,7 +169,21 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     assert_eq!(pcm[0], [0, 128, 255, 64, 1, 2, 3, 4]);
     assert_eq!(pcm[1].len(), 2352);
     assert!(pcm[1].iter().all(|b| *b == 0x11));
-    assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&disc).unwrap().count(), 4);
+    let save_dir = disc.join("savedata");
+    assert_eq!(fs::read_dir(&save_dir).unwrap().count(), 2);
+    assert!(save_dir.join("system35.settings").is_file());
+    let saved = fs::read(save_dir.join("testSA.ASD")).unwrap();
+    let saved = system35_core::asd::Save::read(&saved).unwrap();
+    assert_eq!(&saved.variables[20..22], &7u16.to_le_bytes());
+    for (name, bytes) in names.into_iter().zip(&payloads) {
+        assert!(
+            !disc
+                .join(String::from_utf8_lossy(name).split(';').next().unwrap())
+                .exists()
+        );
+        assert!(!bytes.is_empty());
+    }
 
     // The same data source is playable without any audio track in its CUE.
     let cue = disc.join("DISC.cue");
@@ -138,7 +193,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     let output = Command::new(disc.join("System35-rs.exe"))
         .current_dir(&disc)
         .env("SYSTEM35_AUDIO_CAPTURE", &capture)
-        .output()
+        .test_output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
@@ -150,7 +205,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
         fs::read(capture.join("source-00001.pcm")).unwrap(),
         [0, 128, 255, 64, 1, 2, 3, 4]
     );
-    assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&disc).unwrap().count(), 4);
 }
 
 #[cfg(windows)]
@@ -161,7 +216,10 @@ fn the_player_is_a_gui_executable_and_the_tools_stay_on_the_console() {
     let console = std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into());
     for (executable, subsystem) in [(player(), 2), (console, 3)] {
-        let help = Command::new(&executable).arg("--help").output().unwrap();
+        let help = Command::new(&executable)
+            .arg("--help")
+            .test_output()
+            .unwrap();
         assert!(help.status.success());
         assert!(String::from_utf8_lossy(&help.stdout).contains("usage: system35 ald list"));
         let bytes = std::fs::read(&executable).unwrap();
@@ -190,7 +248,7 @@ fn only_a_testing_build_plays_under_a_test_desktop() {
     .arg("play")
     .arg(std::env::temp_dir().join("system35-no-such-game"))
     .env("SYSTEM35_TEST_DESKTOP", "unused")
-    .output()
+    .test_output()
     .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -226,7 +284,8 @@ fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 3);
+    assert!(directory.join("system35.settings").is_file());
     let destination = directory.join("never.png");
     let output = play(
         directory,
@@ -336,7 +395,7 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
     let output = Command::new(&program)
         .current_dir(directory)
         .env("SYSTEM35_AUDIO_CAPTURE", directory.join("audio"))
-        .output()
+        .test_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -394,7 +453,7 @@ fn a_failed_output_device_stops_sound_once_and_the_game_continues() {
     .arg(directory)
     .args(["--runtime", runtime.to_str().unwrap()])
     .env("SYSTEM35_AUDIO_CAPTURE", &capture)
-    .output()
+    .test_output()
     .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
@@ -467,7 +526,7 @@ fn play_requires_a_matching_runtime_before_opening_the_window() {
         .arg(path)
         .args(args)
         .env("SYSTEM35_TEST_DESKTOP", "Default")
-        .output()
+        .test_output()
         .unwrap()
     };
     let cleanup = game();
@@ -504,6 +563,93 @@ fn window_runtime() -> Option<std::path::PathBuf> {
         return None;
     };
     Some(runtime.into())
+}
+
+#[cfg(windows)]
+fn check_expression(body: &mut Vec<u8>, expression: &[u8], failures: &mut Vec<usize>) {
+    body.push(b'{');
+    body.extend(expression);
+    failures.push(body.len());
+    body.extend([0; 4]);
+}
+#[cfg(windows)]
+fn finish_checks(body: &mut Vec<u8>, failures: &[usize]) {
+    body.extend(b"ZZ\0");
+    let fail = (32 + body.len()) as u32;
+    body.extend(b"%\x40\x7f"); // An empty return stack is an assertion failure.
+    for &at in failures {
+        body[at..at + 4].copy_from_slice(&fail.to_le_bytes());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn play_uses_real_asd_files_for_full_copy_partial_and_timestamp_commands() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let mut body = b"!\x8a\x47\x7fQD\x41\x7f{\x80\x7f".to_vec();
+    let loaded = body.len();
+    body.extend([0; 4]);
+    body.extend(b"!\x8a\x49\x7fLD\x41\x7f%\x40\x7f");
+    let target = (32 + body.len()) as u32;
+    body[loaded..loaded + 4].copy_from_slice(&target.to_le_bytes());
+    let mut failures = Vec::new();
+    check_expression(&mut body, b"\x8a\x47\x7b\x7f", &mut failures);
+    body.extend(b"QC\x42\x7f\x41\x7f");
+    check_expression(&mut body, b"\x80\x41\x7b\x7f", &mut failures);
+    body.extend(b"!\x8a\x49\x7fQP\x42\x7f\x8a\x7f\x41\x7f");
+    check_expression(&mut body, b"\x80\x41\x7b\x7f", &mut failures);
+    body.extend(b"!\x8a\x40\x7fLP\x42\x7f\x8a\x7f\x41\x7f");
+    check_expression(&mut body, b"\x8a\x49\x7b\x7f", &mut failures);
+    body.extend(b"QT\x42\x7f\x94\x7f");
+    check_expression(&mut body, b"\x94\x7f", &mut failures);
+    finish_checks(&mut body, &failures);
+    let fixture = game_with_body(&body);
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for (name, expected) in [("testSA.ASD", 7u16), ("testSB.ASD", 9)] {
+        let bytes = std::fs::read(fixture.0.join(name)).unwrap();
+        let saved = system35_core::asd::Save::read(&bytes).unwrap();
+        assert_eq!(&saved.variables[20..22], &expected.to_le_bytes());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn unwritable_saves_return_255_report_once_and_keep_the_game_running() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let mut body = Vec::new();
+    let mut failures = Vec::new();
+    for _ in 0..2 {
+        body.extend(b"QD\x41\x7f");
+        check_expression(&mut body, b"\x80\x00\xff\x7b\x7f", &mut failures);
+    }
+    finish_checks(&mut body, &failures);
+    let fixture = game_with_body(&body);
+    let path = fixture.0.join("testSA.ASD");
+    std::fs::write(&path, b"existing save").unwrap();
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    std::fs::set_permissions(&path, original).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("notice: save operation failed").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing save");
+    assert!(fixture.0.join("system35.settings").is_file());
 }
 
 #[cfg(windows)]

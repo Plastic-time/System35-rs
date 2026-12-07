@@ -16,6 +16,8 @@ mod input;
 mod play;
 mod render;
 mod runner;
+#[cfg(any(feature = "desktop", test))]
+mod saves;
 mod scenario;
 #[cfg(any(feature = "desktop", test))]
 mod startup;
@@ -36,7 +38,7 @@ usage: system35 ald list <file.ald>...
                        [--seed N] [--clock-baseline N] [--step-limit N]
        system35 play <game> [--font <face>] [--seed N] [--input <file>]
                      [--clock-baseline N] [--step-limit N] [--runtime <SYSTEM35.EXE>] [--trace]
-                     [--music <cue-or-directory>]
+                     [--music <cue-or-directory>] [--save-dir <directory>]
                      [--at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT] --out <file.png>]
 
 <game> is a game folder, a folder with GAMEDATA, or a CUE sheet with the game's

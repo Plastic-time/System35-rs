@@ -102,6 +102,20 @@ impl Text {
         Ok(())
     }
 
+    pub fn restore(&mut self, bytes: &[u8; crate::asd::GRAPHICS_BYTES]) {
+        self.font = u16::from_le_bytes([bytes[2], bytes[3]]);
+        for (i, window) in self.windows.iter_mut().enumerate() {
+            let at = 20 + 101 * 16 + i * 16;
+            let get = |n: usize| u16::from_le_bytes([bytes[at + n * 2], bytes[at + n * 2 + 1]]);
+            *window = Rect {
+                left: get(0),
+                top: get(1),
+                right: get(2),
+                bottom: get(3),
+            };
+        }
+    }
+
     pub fn viewport(&mut self, left: u16, top: u16, width: u16, height: u16) {
         self.viewport = Rect::dimensions(left, top, width, height);
     }

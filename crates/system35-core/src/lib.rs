@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ald;
+pub mod asd;
 pub mod audio;
 pub mod image;
 pub mod iso9660;

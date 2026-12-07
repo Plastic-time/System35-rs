@@ -21,13 +21,15 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContext, ImmDisableIME};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetCapture, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent,
 };
 use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_UNAVAILABLE, INPUT_MESSAGE_SOURCE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
+mod menu;
 
 use super::{Error, Pump};
 
@@ -85,6 +87,44 @@ pub fn show_error(message: &str) -> Result<(), Error> {
 pub fn ticks() -> u32 {
     // SAFETY: GetTickCount has no pointer arguments or ownership requirements.
     unsafe { GetTickCount() }
+}
+
+pub fn local_time(time: std::time::SystemTime) -> Result<[u16; 6], Error> {
+    let epoch = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::FrameDimensions)?;
+    let ticks = epoch
+        .as_secs()
+        .checked_add(11_644_473_600)
+        .and_then(|n| n.checked_mul(10_000_000))
+        .and_then(|n| n.checked_add(u64::from(epoch.subsec_nanos() / 100)))
+        .ok_or(Error::FrameDimensions)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut local = FILETIME::default();
+    let mut system = SYSTEMTIME::default();
+    // SAFETY: all pointers refer to live, correctly sized stack values. The
+    // conversion APIs neither retain them nor change any system setting.
+    unsafe {
+        check(
+            windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime(&file, &mut local),
+            "FileTimeToLocalFileTime",
+        )?;
+        check(
+            windows_sys::Win32::System::Time::FileTimeToSystemTime(&local, &mut system),
+            "FileTimeToSystemTime",
+        )?;
+    }
+    Ok([
+        system.wYear,
+        system.wMonth,
+        system.wDay,
+        system.wHour,
+        system.wMinute,
+        system.wSecond,
+    ])
 }
 
 fn last_error(operation: &'static str) -> Error {
@@ -286,6 +326,7 @@ impl Drop for Buffer {
 }
 
 struct Events {
+    ui: Option<menu::Ui>,
     handle: Cell<HWND>,
     active: Cell<bool>,
     client: Cell<(u32, u32)>,
@@ -298,6 +339,7 @@ struct Events {
     buttons: Cell<u16>,
     keys: RefCell<[bool; 256]>,
     buffer: RefCell<Option<Buffer>>,
+    capture_source: RefCell<Option<Frame>>,
     frozen: Cell<bool>,
     failure: Cell<Option<Error>>,
 }
@@ -305,6 +347,7 @@ struct Events {
 impl Default for Events {
     fn default() -> Self {
         Self {
+            ui: None,
             handle: Cell::new(null_mut()),
             active: Cell::new(false),
             client: Cell::new(INITIAL_SIZE),
@@ -317,6 +360,7 @@ impl Default for Events {
             buttons: Cell::new(0),
             keys: RefCell::new([false; 256]),
             buffer: RefCell::new(None),
+            capture_source: RefCell::new(None),
             frozen: Cell::new(false),
             failure: Cell::new(None),
         }
@@ -386,8 +430,21 @@ pub struct Window {
 
 impl Window {
     pub fn new() -> Result<Self, Error> {
+        Self::create(None)
+    }
+
+    pub fn with_ui(
+        assets: system35_host::runtime::Ui,
+        settings: system35_host::settings::Settings,
+        directory: std::path::PathBuf,
+    ) -> Result<Self, Error> {
+        Self::create(Some(menu::Ui::new(assets, settings, directory)))
+    }
+
+    fn create(ui: Option<menu::Ui>) -> Result<Self, Error> {
         prepare_thread()?;
-        let events = Box::<Events>::default();
+        let mut events = Box::<Events>::default();
+        events.ui = ui;
         // Events remains at this address through WM_NCDESTROY, even if Window
         // moves. The !Send marker keeps all native calls on the GUI thread.
         // SAFETY: The boxed Events stays at a stable address through CreateWindowExW and every callback. Creation failure destroys its HWND before the box is dropped; success transfers the box to Window until WM_NCDESTROY.
@@ -430,6 +487,13 @@ impl Window {
             events: ManuallyDrop::new(events),
             _thread: PhantomData,
         };
+        if let Some(ui) = &window.events.ui {
+            ui.install(&window.events)?;
+            let settings = ui.settings();
+            if settings.fullscreen || settings.window_type == 2 {
+                ui.mode(&window.events, if settings.fullscreen { 114 } else { 115 })?;
+            }
+        }
         resize_centered(window.handle()?, INITIAL_SIZE)?;
         // SAFETY: the HWND was just created on this thread and is owned by
         // `window`; both calls take no pointers.
@@ -439,6 +503,67 @@ impl Window {
         }
         window.failure()?;
         Ok(window)
+    }
+
+    pub fn take_font(&self) -> Option<String> {
+        self.events.ui.as_ref().and_then(menu::Ui::take_font)
+    }
+    pub fn set_capture_source(&self, frame: Frame) {
+        if self.events.ui.is_some() {
+            *self.events.capture_source.borrow_mut() = Some(frame);
+        }
+    }
+    pub fn persistence_notice(&self, message: &str) {
+        if let Some(ui) = &self.events.ui {
+            ui.persistence_notice(message);
+        } else {
+            eprintln!("notice: {message}");
+        }
+    }
+    /// Ask the native quit question synchronously on the owning GUI thread.
+    pub fn request_close(&self) -> Result<bool, Error> {
+        let handle = self.handle()?;
+        // SAFETY: this Window owns the live HWND on the current thread. The
+        // callback may destroy it, but the boxed Events outlives this call.
+        unsafe {
+            SendMessageW(handle, WM_CLOSE, 0, 0);
+        }
+        self.failure()?;
+        Ok(self.events.handle.get().is_null())
+    }
+    fn remember_capture(&self, frame: &Frame) -> Result<(), Error> {
+        if self.events.ui.is_none() {
+            return Ok(());
+        }
+        let mut indices = Vec::new();
+        indices
+            .try_reserve_exact(frame.indices.len())
+            .map_err(|_| Error::Win32 {
+                operation: "capture source",
+                code: ERROR_NOT_ENOUGH_MEMORY,
+            })?;
+        indices.extend_from_slice(&frame.indices);
+        self.set_capture_source(Frame {
+            width: frame.width,
+            height: frame.height,
+            indices,
+            palette: frame.palette,
+        });
+        Ok(())
+    }
+    pub fn skip(&self) -> bool {
+        self.events.ui.as_ref().is_some_and(|ui| ui.skip.get())
+    }
+    pub fn set_skip(&self, skip: bool) {
+        if let Some(ui) = &self.events.ui {
+            ui.skip.set(skip);
+        }
+    }
+    pub fn cursor_steps(&self) -> Option<u16> {
+        self.events.ui.as_ref().map_or(Some(8), |ui| {
+            let s = ui.settings();
+            s.auto_cursor.then_some(s.auto_cursor_count as u16)
+        })
     }
 
     fn handle(&self) -> Result<HWND, Error> {
@@ -469,6 +594,7 @@ impl Window {
             return Err(Error::FrameDimensions);
         }
         let size = (frame.width, frame.height);
+        self.remember_capture(frame)?;
         self.write_buffer(size, &frame.indices, &frame.palette)?;
         self.events.source.set(Rect::new(0, 0, size.0, size.1));
         if self.events.logical.replace(size) != size {
@@ -512,6 +638,17 @@ impl Window {
         }
         let handle = self.handle()?;
         self.events.frozen.set(false);
+        if self.events.ui.is_some() {
+            let indices = surface
+                .region(viewport)
+                .map_err(|_| Error::FrameDimensions)?;
+            self.set_capture_source(Frame {
+                width: viewport.width,
+                height: viewport.height,
+                indices,
+                palette: *palette,
+            });
+        }
         self.write_buffer(size, indices, palette)?;
         self.events.source.set(viewport);
         self.set_viewport_size((viewport.width, viewport.height))?;
@@ -960,7 +1097,21 @@ unsafe extern "system" fn window_proc(
                     events.keys.borrow_mut()[wparam] =
                         matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
                 }
-                WM_MOUSEMOVE => events.mouse_message(handle, lparam),
+                WM_MOUSEMOVE => {
+                    if let Some(ui) = &events.ui
+                        && let Err(error) = ui.mouse(events, lparam)
+                    {
+                        events.failure.set(Some(error));
+                    }
+                    events.mouse_message(handle, lparam);
+                }
+                WM_ACTIVATEAPP if wparam == 0 => {
+                    if let Some(ui) = &events.ui
+                        && let Err(error) = ui.deactivate(events)
+                    {
+                        events.failure.set(Some(error));
+                    }
+                }
                 WM_MOUSELEAVE => {
                     events.inside.set(false);
                     events.tracking_leave.set(false);
@@ -989,10 +1140,28 @@ unsafe extern "system" fn window_proc(
                     return 1;
                 }
                 WM_CLOSE => {
+                    if let Some(ui) = &events.ui
+                        && !ui.close(events)
+                    {
+                        return 0;
+                    }
                     if DestroyWindow(handle) == 0 {
                         events.failure.set(Some(last_error("DestroyWindow")));
                     }
                     return 0;
+                }
+                WM_COMMAND => {
+                    if let Some(ui) = &events.ui {
+                        if let Err(error) = ui.command(events, wparam as u16) {
+                            events.failure.set(Some(error));
+                        }
+                        return 0;
+                    }
+                }
+                WM_DESTROY => {
+                    if let Some(ui) = &events.ui {
+                        ui.persist();
+                    }
                 }
                 WM_NCDESTROY => {
                     events.clear_input();
@@ -1009,11 +1178,50 @@ unsafe extern "system" fn window_proc(
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
-    use super::Window;
+    use super::*;
 
     /// The HWND is valid only while its Window remains open on its GUI thread.
     pub fn window_handle(window: &Window) -> usize {
         window.events.handle.get() as usize
+    }
+
+    /// Answer only the launched child's Yes/No dialog on a validated hidden
+    /// desktop. This never searches the user's input desktop.
+    pub fn answer_quit(process: u32) -> Result<(), Error> {
+        if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {
+            return Err(Error::TestDesktop);
+        }
+        prepare_thread()?;
+        // SAFETY: EnumWindows synchronously supplies live HWNDs from this
+        // thread's hidden desktop. The callback retains no pointers/handles.
+        unsafe {
+            EnumWindows(Some(answer), process as LPARAM);
+        }
+        Ok(())
+    }
+    unsafe extern "system" fn answer(hwnd: HWND, process: LPARAM) -> i32 {
+        // SAFETY: every HWND comes from the synchronous enumeration. Query
+        // the exact child PID and dialog class before posting to its button.
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != process as u32 {
+                return 1;
+            }
+            let mut class = [0u16; 32];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if len != 6 || class[..6] != [35, 51, 50, 55, 55, 48] {
+                return 1;
+            }
+            let owner = GetWindow(hwnd, GW_OWNER);
+            let mut owner_pid = 0;
+            GetWindowThreadProcessId(owner, &mut owner_pid);
+            let yes = GetDlgItem(hwnd, IDYES);
+            if owner_pid == pid && !yes.is_null() && !GetDlgItem(hwnd, IDNO).is_null() {
+                PostMessageW(yes, BM_CLICK, 0, 0);
+            }
+        }
+        1
     }
 }
 

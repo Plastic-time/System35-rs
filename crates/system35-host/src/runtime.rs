@@ -21,6 +21,104 @@ pub fn wait_marker(executable: &[u8]) -> Result<[u8; 32], Error> {
     Ok(marker)
 }
 
+/// Resource templates and ANSI strings are read from the same pinned runtime
+/// as the marker. This retains the player's original menus and dialog data
+/// without copying those resources into the engine distribution.
+#[derive(Debug)]
+pub struct Ui {
+    menu: Vec<u16>,
+    fullscreen_menu: Vec<u16>,
+    fixed_menu: Vec<u16>,
+    staff_dialog: Vec<u32>,
+    icon: Vec<u8>,
+    about: Vec<u8>,
+    quit: Vec<u8>,
+    staff_label: Vec<u8>,
+    staff_pages: Vec<Vec<u8>>,
+    capture_success: Vec<u8>,
+    capture_error: Vec<u8>,
+}
+impl Ui {
+    pub fn menu_template(&self, mode: u16) -> &[u16] {
+        match mode {
+            114 => &self.fullscreen_menu,
+            115 => &self.fixed_menu,
+            _ => &self.menu,
+        }
+    }
+    pub fn staff_template(&self) -> &[u32] {
+        &self.staff_dialog
+    }
+    pub fn icon(&self) -> &[u8] {
+        &self.icon
+    }
+    pub fn about(&self) -> &[u8] {
+        &self.about
+    }
+    pub fn quit(&self) -> &[u8] {
+        &self.quit
+    }
+    pub fn staff_label(&self) -> &[u8] {
+        &self.staff_label
+    }
+    pub fn staff_pages(&self) -> &[Vec<u8>] {
+        &self.staff_pages
+    }
+    pub fn capture_text(&self, success: bool) -> &[u8] {
+        if success {
+            &self.capture_success
+        } else {
+            &self.capture_error
+        }
+    }
+}
+#[derive(Debug)]
+pub struct Assets {
+    pub marker: [u8; 32],
+    pub ui: Ui,
+}
+pub fn assets(executable: &[u8]) -> Result<Assets, Error> {
+    let marker = wait_marker(executable)?;
+    let text = |at: usize| {
+        let end = executable[at..].iter().position(|&b| b == 0).unwrap_or(0);
+        executable[at..=at + end].to_vec()
+    };
+    let menu = |at| {
+        executable[at..at + 644]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    };
+    let mut dialog = executable[0x41ea8..0x41f0e].to_vec();
+    dialog.resize(104, 0);
+    Ok(Assets {
+        marker,
+        ui: Ui {
+            menu: menu(0x410a8),
+            fullscreen_menu: menu(0x41650),
+            fixed_menu: menu(0x418d4),
+            staff_dialog: dialog
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect(),
+            icon: executable[0x3fc50..0x3ff38].to_vec(),
+            about: text(0x1ccb0),
+            quit: text(0x1d24d),
+            staff_label: text(0x1d25c),
+            staff_pages: [0x1cd21, 0x1cd68, 0x1cea9, 0x1d09a, 0x1d1d9]
+                .into_iter()
+                .map(text)
+                .collect(),
+            capture_success: text(0x1d23b),
+            capture_error: text(0x1d244),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

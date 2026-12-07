@@ -10,7 +10,7 @@ use system35_core::vm::{
     PointerSample, TextDraw, Vm,
 };
 use system35_desktop::Window;
-use system35_host::input::{KeyRepeat, MenuInput, MenuState, project_menu};
+use system35_host::input::{KeyRepeat, MenuInput, MenuState, project_menu_height};
 use system35_host::timing::AnimationHost;
 use system35_host::{Error, Frame, Rect, Scene};
 
@@ -76,6 +76,12 @@ struct Input<'a> {
     audio_time: AudioTime,
 }
 impl system35_host::live::Window for Input<'_> {
+    fn skip(&self) -> bool {
+        self.window.skip()
+    }
+    fn clear_skip(&mut self) {
+        self.window.set_skip(false);
+    }
     fn ticks(&self) -> u32 {
         self.clock.ticks()
     }
@@ -97,6 +103,9 @@ impl system35_host::live::Window for Input<'_> {
     }
 }
 impl system35_host::live::MenuWindow for Input<'_> {
+    fn cursor_steps(&self) -> Option<u16> {
+        self.window.cursor_steps()
+    }
     fn client_to_screen(&self, point: (i32, i32)) -> std::result::Result<(i32, i32), Error> {
         self.window.client_to_screen(point).map_err(platform)
     }
@@ -160,6 +169,20 @@ impl Driver<'_> {
 }
 
 impl AnimationHost for Driver<'_> {
+    fn capture_source(
+        &mut self,
+        surface: &system35_host::Surface,
+        palette: &system35_host::Palette,
+        viewport: Rect,
+    ) -> std::result::Result<(), Error> {
+        self.window.set_capture_source(Frame {
+            width: viewport.width,
+            height: viewport.height,
+            indices: surface.region(viewport)?,
+            palette: *palette,
+        });
+        Ok(())
+    }
     fn ticks(&self) -> u32 {
         self.clock.ticks()
     }
@@ -218,6 +241,8 @@ struct PlayHost {
     keys: KeyRepeat,
     last_pointer: Option<Location>,
     marker: [u8; 32],
+    saves: crate::saves::Saves,
+    capture_dirty: bool,
 }
 
 impl PlayHost {
@@ -241,17 +266,35 @@ impl PlayHost {
     }
 
     fn pump(&mut self) -> std::result::Result<bool, ErrorKind> {
+        if self.capture_dirty {
+            let source = self.scene.capture_frame();
+            let source = self.effect(source)?;
+            self.window.set_capture_source(source);
+            self.capture_dirty = false;
+        }
+
         let result = self
             .window
             .pump()
             .map(|events| events.open)
             .map_err(platform);
-        self.effect(result)
+        let open = self.effect(result)?;
+        if let Some(face) = self.window.take_font() {
+            let result = self
+                .scene
+                .set_font(if face.is_empty() { "MS PGothic" } else { &face });
+            self.effect(result)?;
+        }
+        Ok(open)
     }
 
     fn present(&mut self) -> std::result::Result<(), ErrorKind> {
+        self.capture_dirty = false;
         self.window.set_frozen(self.scene.frozen());
         if self.scene.frozen() {
+            let source = self.scene.capture_frame();
+            let source = self.effect(source)?;
+            self.window.set_capture_source(source);
             let viewport = self.scene.viewport();
             let result = self
                 .window
@@ -290,12 +333,13 @@ impl PlayHost {
             .as_ref()
             .ok_or(ErrorKind::Bounds("desktop menu"))?
             .count();
-        let result = project_menu(
+        let result = project_menu_height(
             rect,
             row,
             count,
             self.window.client_size(),
             (viewport.width, viewport.height),
+            self.scene.fixed_menu_height(),
         );
         let (rect, row) = self.effect(result)?;
         let result = self
@@ -329,6 +373,24 @@ impl PlayHost {
 }
 
 impl Host for PlayHost {
+    fn request_quit(&mut self) -> std::result::Result<bool, ErrorKind> {
+        let result = self.window.request_close().map_err(platform);
+        self.effect(result)
+    }
+    fn save_store(&mut self) -> Option<&mut dyn system35_core::vm::save::Store> {
+        Some(&mut self.saves)
+    }
+    fn save_notice(&mut self, message: &str) {
+        self.window
+            .persistence_notice(&format!("save operation failed: {message}"));
+    }
+    fn restore_graphics(
+        &mut self,
+        bytes: &[u8; system35_core::asd::GRAPHICS_BYTES],
+    ) -> std::result::Result<(), ErrorKind> {
+        self.scene.restore_save(bytes);
+        Ok(())
+    }
     fn audio_pump(&mut self, _: Location, milliseconds: u64) -> std::result::Result<(), ErrorKind> {
         self.audio_time = AudioTime {
             tick: self.clock.ticks(),
@@ -409,21 +471,23 @@ impl Host for PlayHost {
         text: Option<&[u8]>,
     ) -> std::result::Result<GraphicResult, ErrorKind> {
         if op.bytes() == b"A" {
-            self.scene.wait_marker(&self.marker);
-            self.present()?;
-            loop {
-                let result = poll_key(
-                    &mut self.window,
-                    &self.clock,
-                    &mut self.keys,
-                    true,
-                    &mut self.environment.audio,
-                    self.audio_time,
-                );
-                if self.effect(result)? != 0 {
-                    break;
+            if !self.window.skip() {
+                self.scene.wait_marker(&self.marker);
+                self.present()?;
+                loop {
+                    let result = poll_key(
+                        &mut self.window,
+                        &self.clock,
+                        &mut self.keys,
+                        true,
+                        &mut self.environment.audio,
+                        self.audio_time,
+                    );
+                    if self.effect(result)? != 0 || self.window.skip() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
                 }
-                thread::sleep(Duration::from_millis(1));
             }
             let result = self.scene.clear_message(true);
             self.effect(result)?;
@@ -473,6 +537,7 @@ impl Host for PlayHost {
         let result = self.scene.command(op, values, |id| load_image(images, id));
         crate::render::report_unavailable_effect(&mut self.scene);
         let result = self.effect(result)?;
+        self.capture_dirty = true;
         if matches!(
             op.bytes(),
             [b'G', 0..=1] | b"CF" | b"CB" | b"CC" | b"CS" | b"EC" | b"WV" | [b'B', 4] | b"Y" | b"A"
@@ -487,16 +552,19 @@ impl Host for PlayHost {
         self.present()
     }
     fn menu(&mut self, options: &[ChoiceOption]) -> std::result::Result<(), ErrorKind> {
+        self.window.set_skip(false);
         let result = self.scene.menu(options);
+        self.capture_dirty = true;
         self.effect(result)?;
         let (rect, row) = self.scene.menu_geometry();
         let viewport = self.scene.viewport();
-        let result = project_menu(
+        let result = project_menu_height(
             rect,
             row,
             options.len(),
             self.window.client_size(),
             (viewport.width, viewport.height),
+            self.scene.fixed_menu_height(),
         );
         let (rect, row) = self.effect(result)?;
         let result = MenuInput::with_state(
@@ -621,6 +689,9 @@ impl Host for PlayHost {
         )
     }
     fn key(&mut self, mode: u16) -> std::result::Result<u16, ErrorKind> {
+        if matches!(mode, 1..=3) {
+            self.window.set_skip(false);
+        }
         if mode >= 2 {
             if !self.pump()? {
                 return Err(ErrorKind::HostUnavailable("window closed"));
@@ -654,6 +725,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let (directory, args) = args.split_first().ok_or(crate::USAGE)?;
     let (mut seed, mut baseline, mut font, mut input_file, mut at, mut out, mut runtime, mut music) =
         (None, None, None, None, None, None, None, None);
+    let mut save_dir = None;
     let mut limit = DEFAULT_STEP_LIMIT;
     let mut seen = std::collections::BTreeSet::new();
     let mut trace = false;
@@ -687,6 +759,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
             Some("--input") => input_file = Some(value),
             Some("--runtime") => runtime = Some(value),
             Some("--music") => music = Some(value),
+            Some("--save-dir") => save_dir = Some(value),
             Some("--step-limit") => {
                 limit = string()?
                     .parse()
@@ -720,11 +793,23 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let output = out.map(|out| Output::create(Path::new(out))).transpose()?;
     let mut output = output;
     let files = crate::files::GameFiles::open(Path::new(directory))?;
+    let saves = crate::saves::Saves::new(&files, save_dir.map(Path::new))?;
     let mut scenarios = input::game_set(&files, b'S')?;
     let images = input::game_set(&files, b'G')?;
     let mut vm = Vm::new(limit)?;
-    let marker = files.wait_marker(runtime.map(Path::new))?;
-    let window = Window::new().map_err(platform)?;
+    let assets = files.runtime_assets(runtime.map(Path::new))?;
+    let marker = assets.marker;
+    let (settings, settings_error) =
+        match system35_host::settings::Settings::read(saves.directory()) {
+            Ok(settings) => (settings, None),
+            Err(error) => (system35_host::settings::Settings::default(), Some(error)),
+        };
+    let selected_font = settings.font_name.clone();
+    let window =
+        Window::with_ui(assets.ui, settings, saves.directory().to_path_buf()).map_err(platform)?;
+    if let Some(error) = settings_error {
+        window.persistence_notice(&format!("cannot read settings: {error}"));
+    }
     let started = system35_desktop::ticks();
     let baseline = baseline.unwrap_or(started);
     let seed = seed.unwrap_or(baseline);
@@ -750,7 +835,12 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         environment.load_input(file)?;
     }
     let mut scene = Scene::new()?;
-    scene.set_font(font.unwrap_or("MS PGothic"))?;
+    scene.set_font(font.unwrap_or(if selected_font.is_empty() {
+        "MS PGothic"
+    } else {
+        &selected_font
+    }))?;
+    window.set_capture_source(scene.capture_frame()?);
     let audio_time = AudioTime {
         tick: clock.ticks(),
         milliseconds: 0,
@@ -775,6 +865,8 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         keys: KeyRepeat::default(),
         last_pointer: None,
         marker,
+        saves,
+        capture_dirty: false,
     };
     let mut visits = 0;
     let mut checkpoint = false;

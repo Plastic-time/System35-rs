@@ -104,7 +104,7 @@ header. Page IDs in traces use the same zero-based convention as `sco`.
 | `US`, `UG` | Save contiguous words with a five-byte block marker, then restore from the end into the requested destination. Partial restores retain the remainder; `0x41F6B7`, `0x41F71F`. Word blocks and calls share the stack limit and marker checks. |
 | `T`, `R` | Set the text cursor, or advance by font height plus spacing and clear at the bottom; `0x41D410`, `0x421B51`, `0x42175A`. |
 | `ZZ1`, `ZZ8` | Write 1 or 65535 to the resolved reference; `0x41E55E`. |
-| `ZZ0` | Halt without evaluating the retained unread `40 7f`; `0x41EAB1`. |
+| `ZZ0` | Request window-close confirmation without evaluating the retained unread `40 7f`; `0x41EAB1`. Cancel continues after the command. Headless hosts halt immediately. |
 
 **Derived safety boundary:** empty, overflowing or mismatched call frames
 return typed errors. Native stack overreads and invalid pointers are not
@@ -156,7 +156,7 @@ each glyph. These paths do not use a half-font advance for single bytes.
 
 ## Text-host substitutions
 
-All substitutions below are counted as stubs, including commands whose
+The platform substitutions below are counted as stubs, including commands whose
 numeric result is consumed by the scenario. Host effects are distinct from
 implemented scenario control flow.
 
@@ -174,13 +174,15 @@ implemented scenario control flow.
 | `SP`, `SS` and the other S audio commands | `0x414C42`, `0x414F4B`; [full table](audio.md#commands). | Maintain one effect and one music voice, loop/volume/query state and audio events. Text and render hosts use silent virtual time; only play creates output. |
 | `ZC`, `ZM`, `ZS`, `ZE`, `ZD0..1`, `ZL`, `ZH`, `ZW`, `ZB` | `0x41E55E`. | Keep text font/spacing where used; omit colors, diagnostics and rasterization. Fast text conversion still applies. |
 | `ZG` | `0x4233B0` stores a reference, not an input binding. After a successful G entry lookup, `0x42373D` increments word `[base + image_id]` through `0x423D2D`. | Retain the binding. A graphics host reports successful loads; the text-only host does not load images. |
-| `QD` | `0x423080`, variable writer `0x41A5C3`, strings `0x41DE18`, arrays `0x423DED`. | Snapshot the VM's variable, descriptor, array and string banks in a run-local slot before writing v0=1. No disk access. Full checkpoint loading remains incomplete. |
-| `LP` | `0x422ECF` and `0x41A65B`. | A missing slot writes v0=255 without changing the destination. An existing slot restores the requested bank range and then writes v0=0. |
-| `QP` | `0x4231C3` and `0x41A6DD`. | A missing slot writes v0=255. An existing slot copies the requested live range into that slot, updates its virtual modification time, then writes v0=1. |
-| `LT`, `QT` | `0x422F6D`. | A missing slot zeros six contiguous words and writes v0=255. An existing slot writes year/month/day/hour/minute/second and v0=0. Virtual local time starts at 2000-01-01 plus the host's u32 millisecond clock. |
 | `ZZ3` | `0x41E55E`: GetDesktopWindow/GetClientRect and GetDeviceCaps(12). | Write three contiguous words from the host. The terminal defaults to 640×480×32, large enough for the 640×400 game window. `--desktop W,H,BPP` overrides this answer. No platform query or subprocess is needed. |
 | `IK` modes 0,1,2,3,6 | `0x41C615`, `0x422950`. | Host waiting modes 0/1 return left-confirm, 16. Polling modes return no keys, 0. |
 | `IM` | `0x41C615`. | Obtain logical client x/y and native button mask from the host. Caller-provided input files supply values. Unmatched pointer locations fail. |
+
+QD/LD/QC/LP/QP/LT/QT now execute the native version 2 ASD format and are
+not counted as stubs. Play supplies a filesystem store. Headless runs keep
+the same bytes in a private store; their virtual local time starts at
+2000-01-01 plus the host's u32 millisecond clock. See [ASD saves](asd.md)
+for the serialized state, statuses and retained native quirks.
 
 **Derived pointer-input boundary:** `--input <file>` supplies UTF-8 lines
 `page:0xoffset x,y,buttons`. Page numbers are zero-based ALD links; offsets
@@ -330,7 +332,6 @@ rendered pixels, glyph clipping or native scheduling on other paths.
 the changed JP-update page 50; configurable string dimensions; native
 diagnostic dialogs and unchecked-memory behavior; unimplemented commands;
 cross-page data reads; delayed glyph timing; graphics outside the documented
-[headless subset](graphics.md) and audio; persistent
-saves/settings; and a full playthrough. Static M1 decoding still requires
+[headless subset](graphics.md); and a full playthrough. Static M1 decoding still requires
 constant-dependent layouts. Runtime decoding handles the reached dynamic
 forms. Desktop values are portable host answers, not native measurements.

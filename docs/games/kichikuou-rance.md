@@ -237,8 +237,8 @@ measurements are environment-dependent, not fixed defaults or a claim
 of equivalent benchmark execution cost.
 
 See [window/input semantics](../formats/desktop.md) and
-[drawing/wait timing](../formats/time.md). Persistent saves,
-application menus and settings remain incomplete.
+[drawing/wait timing](../formats/time.md) and
+[application menus](../formats/desktop.md#application-menus).
 
 ## Audio
 
@@ -289,7 +289,8 @@ queued mixed PCM.
 - Scenario paths beyond the two documented menus; executing the changed
   JP-update page 50; other graphical pointer screens; rendering outside
   the twelve headless checkpoints,
-  endpoint audio, complete menus, persistent saves/settings and a playthrough.
+  endpoint audio and a playthrough. M5 save/menu coverage is described in
+  [ASD saves and settings](../formats/asd.md); it does not cover all game saves.
 - Other native runtime builds, titles, footer signatures or packing variants.
 - Other image formats/depths and SCO command effects outside the documented
   VM subset. M1 decoding alone does not establish execution behavior.

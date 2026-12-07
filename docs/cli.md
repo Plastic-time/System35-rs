@@ -59,8 +59,7 @@ Desktop answers default to 640×480×32 on every platform. Use
 
 See [VM semantics and substitutions](formats/vm.md) and the
 [tested game paths](games/kichikuou-rance.md). `run` itself draws nothing; see
-[play in a window](#play-in-a-window). Application menus, persistent
-saves and a full playthrough are incomplete.
+[play in a window](#play-in-a-window). A full playthrough remains incomplete.
 
 ## Render indexed frames
 
@@ -214,5 +213,28 @@ also keeps it apart from an original `SYSTEM35.EXE` beside loose files.
 The desktop dependency is optional. A headless CLI build uses
 `cargo build -p system35-cli --no-default-features`; it has no dependency
 on `system35-desktop`. `run` and `render` never create audio output.
-Persistent saves, settings and the native
-application menu remain incomplete.
+
+### Saves, settings and application menus
+
+Game save/load screens use the original scenario commands. A loose layout
+writes `<prefix>S[A..Z].ASD` beside the ALDs. A disc layout creates
+`savedata` beside the CUE and writes the same filenames inside it. Copy
+these ASD files between that directory and the original game's save
+directory to carry progress between players. `--save-dir <directory>`
+optionally selects another writable location. An unwritable location
+returns v0=255 to the scenario, prints one notice and keeps playing.
+
+Settings are UTF-8 `system35.settings` in the same writable directory.
+The file records font, window/fullscreen mode, fullscreen size and automatic
+cursor movement. No registry values are read or written. No image or ALD
+is modified. See [the native fields and ASD layout](formats/asd.md).
+
+The menu bar and icon come from the same validated runtime as the wait
+marker. It offers native window modes and scales, font selection, automatic
+cursor speeds, skip until the next choice, image export, version and quit.
+Fullscreen uses owned windows and leaves the display mode unchanged.
+Its menu appears at the top edge; deactivation returns to windowed mode.
+Image export writes the logical indexed DIB to `ALCG0000.BMP` and onward
+in the writable directory. Closing, menu Exit and scenario ZZ0 ask the
+native confirmation question. Two cancelled quits reveal the staff dialog.
+Debug menus remain hidden during a normal start.

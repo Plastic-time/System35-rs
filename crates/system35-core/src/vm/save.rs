@@ -1,9 +1,83 @@
-use super::{ErrorKind, Memory};
+//! Save I/O supplied by a host, with a private in-memory store for replay.
 
-pub(super) struct Save {
-    pub slot: u16,
-    pub memory: Memory,
-    pub modified: [u16; 6],
+use super::{ErrorKind, Frame, Host, Location, Vm, reference};
+use crate::asd::{self, GRAPHICS_BYTES, STRING_WIDTH};
+use crate::sco::{Opcode, Operand};
+use std::io;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteMode {
+    /// QD opens an existing file without truncating its old tail.
+    KeepTail,
+    /// QC creates or replaces the destination with the source's entire file.
+    Replace,
+    /// QP writes the resulting complete bytes of an already existing slot.
+    /// This also implements a zero-byte _hwrite's truncation at its seek point.
+    Update,
+}
+
+pub trait Store {
+    fn read(&mut self, slot: u16) -> io::Result<Vec<u8>>;
+    fn write(&mut self, slot: u16, bytes: &[u8], mode: WriteMode) -> io::Result<()>;
+    fn modified(&mut self, slot: u16) -> io::Result<[u16; 6]>;
+}
+
+struct Entry {
+    slot: u16,
+    bytes: Vec<u8>,
+    modified: [u16; 6],
+}
+#[derive(Default)]
+pub(super) struct MemoryStore {
+    entries: Vec<Entry>,
+    time: [u16; 6],
+}
+fn copy(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(bytes.len())
+        .map_err(io::Error::other)?;
+    out.extend_from_slice(bytes);
+    Ok(out)
+}
+impl Store for MemoryStore {
+    fn read(&mut self, slot: u16) -> io::Result<Vec<u8>> {
+        copy(
+            &self
+                .entries
+                .iter()
+                .find(|e| e.slot == slot)
+                .ok_or(io::ErrorKind::NotFound)?
+                .bytes,
+        )
+    }
+    fn write(&mut self, slot: u16, bytes: &[u8], mode: WriteMode) -> io::Result<()> {
+        if mode == WriteMode::Update && !self.entries.iter().any(|e| e.slot == slot) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.slot == slot) {
+            if mode != WriteMode::KeepTail || bytes.len() >= entry.bytes.len() {
+                entry.bytes = copy(bytes)?;
+            } else {
+                entry.bytes[..bytes.len()].copy_from_slice(bytes);
+            }
+            entry.modified = self.time;
+        } else {
+            self.entries.try_reserve(1).map_err(io::Error::other)?;
+            self.entries.push(Entry {
+                slot,
+                bytes: copy(bytes)?,
+                modified: self.time,
+            });
+        }
+        Ok(())
+    }
+    fn modified(&mut self, slot: u16) -> io::Result<[u16; 6]> {
+        self.entries
+            .iter()
+            .find(|e| e.slot == slot)
+            .map(|e| e.modified)
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
 }
 
 pub(super) fn slot(number: u16) -> u16 {
@@ -11,7 +85,7 @@ pub(super) fn slot(number: u16) -> u16 {
 }
 
 /// Virtual local time starts on 2000-01-01; a u32 millisecond clock spans 49 days.
-pub(super) fn timestamp(ticks: u32) -> [u16; 6] {
+fn timestamp(ticks: u32) -> [u16; 6] {
     let seconds = ticks / 1000;
     let days = seconds / 86400;
     let (month, day) = if days < 31 {
@@ -29,173 +103,550 @@ pub(super) fn timestamp(ticks: u32) -> [u16; 6] {
     ]
 }
 
-impl Save {
-    pub fn transfer(
+pub(super) fn graphics_defaults() -> [u8; GRAPHICS_BYTES] {
+    let mut bytes = [0; GRAPHICS_BYTES];
+    for (i, value) in [16u16, 16, 0, 255, 255, 255, 0, 255, 0, 0]
+        .into_iter()
+        .enumerate()
+    {
+        bytes[2 * i..2 * i + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, rect) in [
+        (20, [450u16, 100, 599, 199, 1]),
+        (20 + 101 * 16, [100, 300, 499, 389, 1]),
+    ] {
+        for (i, value) in rect.into_iter().enumerate() {
+            bytes[at + 2 * i..at + 2 * i + 2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+impl Vm {
+    fn store<T>(
         &mut self,
-        live: &mut Memory,
+        host: &mut impl Host,
+        operation: impl FnOnce(&mut dyn Store) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.saves.time = timestamp(host.ticks());
+        match host.save_store() {
+            Some(store) => operation(store),
+            None => operation(&mut self.saves),
+        }
+    }
+
+    /// Serialize precisely the state covered by the native QD command.
+    pub fn save_bytes(&self) -> Result<Vec<u8>, asd::Error> {
+        let mut stack = Vec::new();
+        stack
+            .try_reserve_exact(self.stack_bytes)
+            .map_err(|_| asd::Error::Allocation)?;
+        let mut state = [0u16; 5];
+        state[2] = self.stack_reserved;
+        for frame in &self.stack {
+            match frame {
+                Frame::Words { values, base } => {
+                    for value in values {
+                        stack.extend(value.to_le_bytes());
+                    }
+                    stack.extend(base.to_le_bytes());
+                    stack.extend((values.len() as u16).to_le_bytes());
+                    stack.push(0xdd);
+                    state[4] += values.len() as u16;
+                }
+                Frame::Call {
+                    location,
+                    page_call,
+                } => {
+                    stack.extend(state[4].to_le_bytes());
+                    if *page_call {
+                        stack.extend(state[3].to_le_bytes());
+                        stack.extend((location.page + 1).to_le_bytes());
+                        state[0] += 1;
+                        state[3] = 0;
+                    } else {
+                        state[1] += 1;
+                        state[3] += 1;
+                    }
+                    stack.extend(location.offset.to_le_bytes());
+                    stack.push(if *page_call { 0xff } else { 0xee });
+                    state[4] = 0;
+                }
+            }
+        }
+        let mut arrays = Vec::new();
+        arrays
+            .try_reserve_exact(256)
+            .map_err(|_| asd::Error::Allocation)?;
+        for (slot, words) in self.memory.arrays.iter().enumerate() {
+            if self.memory.saved_arrays[slot] {
+                arrays.push(asd::WriteArray {
+                    slot: slot as u8,
+                    words: &words[..words.len().saturating_sub(2)],
+                });
+            }
+        }
+        asd::State {
+            title: &self.save_title,
+            page: self.page + 1,
+            pc: self
+                .offset
+                .ok_or(asd::Error::Bounds("unresolved page entry"))?,
+            variables: &self.memory.values,
+            graphics: &self.saved_graphics,
+            strings: &self.memory.strings,
+            arrays: &arrays,
+            stack_state: state,
+            stack: &stack,
+        }
+        .encode()
+    }
+
+    /// Loading keeps live aliases and allocations, just like the native LD.
+    /// Validate every transfer before changing the VM or its graphics host.
+    pub fn load_bytes(&mut self, bytes: &[u8], host: &mut impl Host) -> Result<(), ErrorKind> {
+        let saved = asd::Save::read(bytes).map_err(ErrorKind::Save)?;
+        let mut memory = self.memory.snapshot()?;
+        for (i, value) in memory.values.iter_mut().enumerate() {
+            *value = asd::word(saved.variables, i * 2).map_err(ErrorKind::Save)?;
+        }
+        for (out, input) in memory
+            .strings
+            .iter_mut()
+            .zip(saved.strings.as_chunks::<STRING_WIDTH>().0)
+        {
+            out.copy_from_slice(input);
+        }
+        for array in &saved.arrays {
+            let target = &mut memory.arrays[usize::from(array.slot)];
+            let count = target.len().saturating_sub(2);
+            if count * 2 > array.bytes.len() {
+                return Err(ErrorKind::Save(asd::Error::Bounds("live array size")));
+            }
+            for (i, value) in target[..count].iter_mut().enumerate() {
+                *value = asd::word(array.bytes, i * 2).map_err(ErrorKind::Save)?;
+            }
+        }
+        let mut stack = Vec::new();
+        stack
+            .try_reserve_exact(saved.stack.len() / 5)
+            .map_err(|_| ErrorKind::Allocation("saved stack"))?;
+        let mut end = saved.stack.len();
+        let mut page = saved.page - 1;
+        while end != 0 {
+            match saved.stack[end - 1] {
+                0xdd => {
+                    let count =
+                        usize::from(asd::word(saved.stack, end - 3).map_err(ErrorKind::Save)?);
+                    let base = asd::word(saved.stack, end - 5).map_err(ErrorKind::Save)?;
+                    let start = end - 5 - count * 2;
+                    let mut values = super::memory::filled(count, 0)?;
+                    for (i, value) in values.iter_mut().enumerate() {
+                        *value = asd::word(saved.stack, start + i * 2).map_err(ErrorKind::Save)?;
+                    }
+                    stack.push(Frame::Words { values, base });
+                    end = start;
+                }
+                tag => {
+                    let page_call = tag == 0xff;
+                    let size = if page_call { 13 } else { 7 };
+                    if page_call {
+                        page = u32::from_le_bytes(
+                            saved.stack[end - 9..end - 5]
+                                .try_into()
+                                .map_err(|_| ErrorKind::Operand)?,
+                        ) - 1;
+                    }
+                    let offset = u32::from_le_bytes(
+                        saved.stack[end - 5..end - 1]
+                            .try_into()
+                            .map_err(|_| ErrorKind::Operand)?,
+                    );
+                    stack.push(Frame::Call {
+                        location: Location { page, offset },
+                        page_call,
+                    });
+                    end -= size;
+                }
+            }
+        }
+        stack.reverse();
+        let mut graphics = [0; GRAPHICS_BYTES];
+        graphics.copy_from_slice(saved.graphics);
+        host.restore_graphics(&graphics)?;
+        self.text.restore(&graphics);
+        self.memory = memory;
+        self.stack = stack;
+        self.stack_bytes = saved.stack.len();
+        self.stack_reserved = saved.stack_state[2];
+        self.saved_graphics = graphics;
+        self.page = saved.page - 1;
+        self.offset = Some(saved.pc);
+        Ok(())
+    }
+
+    pub(super) fn save_command(
+        &mut self,
+        host: &mut impl Host,
+        opcode: Opcode,
+        operands: &[Operand<'_>],
+    ) -> Result<bool, ErrorKind> {
+        let number = self.value(operands, 0)?;
+        let slot = slot(number);
+        let mut status = 255;
+        match opcode.bytes() {
+            b"QD" => {
+                let bytes = self.save_bytes().map_err(ErrorKind::Save)?;
+                // _hwrite(..., 0) truncates at the current position. Empty
+                // marked arrays and the final empty stack remove the old tail.
+                let truncate = self.stack_bytes == 0
+                    || self
+                        .memory
+                        .arrays
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| self.memory.saved_arrays[i] && a.len() <= 2);
+                let mode = if truncate {
+                    WriteMode::Replace
+                } else {
+                    WriteMode::KeepTail
+                };
+                match self.store(host, |store| store.write(slot, &bytes, mode)) {
+                    Ok(()) => status = 1,
+                    Err(e) => host.save_notice(&e.to_string()),
+                }
+                host.command(opcode, &[number], None);
+            }
+            b"LD" => {
+                if let Some(bytes) = self.read_save(host, slot) {
+                    match self.load_bytes(&bytes, host) {
+                        Ok(()) => status = 0,
+                        Err(e) => host.save_notice(&format!("{e:?}")),
+                    }
+                }
+            }
+            b"QC" => {
+                let source = slot_from_operand(self, operands, 1)?;
+                if let Some(bytes) = self.read_save(host, source) {
+                    match self.store(host, |store| store.write(slot, &bytes, WriteMode::Replace)) {
+                        Ok(()) => status = 1,
+                        Err(e) => host.save_notice(&e.to_string()),
+                    }
+                }
+            }
+            b"LP" | b"QP" => {
+                let variable = reference(operands, 1)?;
+                let count = self.value(operands, 2)?;
+                if let Some(mut bytes) = self.read_save(host, slot) {
+                    let write = opcode.bytes() == b"QP";
+                    match self.transfer(&mut bytes, variable, count, write) {
+                        Ok(_) if !write => status = 0,
+                        Ok(false) => status = 1,
+                        Ok(true) => match self
+                            .store(host, |store| store.write(slot, &bytes, WriteMode::Update))
+                        {
+                            Ok(()) => status = 1,
+                            Err(e) => host.save_notice(&e.to_string()),
+                        },
+                        Err(e) => host.save_notice(&format!("{e:?}")),
+                    }
+                }
+            }
+            b"LT" | b"QT" => {
+                let variable = reference(operands, 1)?;
+                let time = match self.store(host, |store| store.modified(slot)) {
+                    Ok(time) => {
+                        status = 0;
+                        time
+                    }
+                    Err(e) => {
+                        if e.kind() != io::ErrorKind::NotFound {
+                            host.save_notice(&e.to_string());
+                        }
+                        [0; 6]
+                    }
+                };
+                self.memory.write_words(variable, &time)?;
+            }
+            _ => return Err(ErrorKind::Operand),
+        }
+        self.memory.write(0, status)?;
+        Ok(false)
+    }
+
+    fn read_save(&mut self, host: &mut impl Host, slot: u16) -> Option<Vec<u8>> {
+        match self.store(host, |store| store.read(slot)) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    host.save_notice(&e.to_string());
+                }
+                None
+            }
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        bytes: &mut Vec<u8>,
         variable: u16,
         count: u16,
         write: bool,
     ) -> Result<bool, ErrorKind> {
+        let saved = asd::Save::read(bytes).map_err(ErrorKind::Save)?;
         let index = usize::from(variable);
-        let alias = *live
+        let alias = *self
+            .memory
             .aliases
             .get(index)
             .ok_or(ErrorKind::Bounds("save variable"))?;
-        let (source, destination, source_byte, destination_byte, length): (
-            &[u16],
-            &mut [u16],
-            usize,
-            usize,
-            usize,
-        ) = if let Some(alias) = alias {
-            let array = usize::from(alias.array);
+        let (file_at, memory_at, length, words) = if let Some(alias) = alias {
+            let array = saved
+                .arrays
+                .iter()
+                .find(|a| usize::from(a.slot) == usize::from(alias.array));
+            let Some(array) = array else {
+                return Ok(false);
+            };
             let offset = usize::from(
-                *live
+                *self
+                    .memory
                     .values
                     .get(usize::from(alias.base))
                     .ok_or(ErrorKind::Bounds("save array base"))?,
             ) + usize::from(alias.offset);
-            let saved = self
-                .memory
-                .arrays
-                .get_mut(array)
-                .ok_or(ErrorKind::Bounds("save array"))?;
-            if saved.is_empty() {
-                return Ok(false);
+            if offset + usize::from(count) > array.bytes.len() {
+                return Err(ErrorKind::Bounds("save word span"));
             }
-            let length = saved.len() - 2; // QD serializes N words, excluding DC's two extra words.
-            let saved = &mut saved[..length];
-            let current = live
-                .arrays
-                .get_mut(array)
-                .ok_or(ErrorKind::Bounds("save array"))?;
-            // The native array helpers seek by bytes and transfer count bytes.
-            // Their live-memory pointer still uses a word offset.
-            if write {
-                (
-                    current.as_slice(),
-                    saved,
-                    2 * offset,
-                    offset,
-                    usize::from(count),
-                )
-            } else {
-                (
-                    saved,
-                    current.as_mut_slice(),
-                    offset,
-                    2 * offset,
-                    usize::from(count),
-                )
-            }
-        } else if write {
             (
-                live.values.as_slice(),
-                self.memory.values.as_mut_slice(),
-                2 * index,
-                2 * index,
-                2 * usize::from(count),
+                array.offset + offset,
+                offset * 2,
+                usize::from(count),
+                self.memory
+                    .arrays
+                    .get_mut(usize::from(alias.array))
+                    .ok_or(ErrorKind::Bounds("save array"))?,
             )
         } else {
             (
-                self.memory.values.as_slice(),
-                live.values.as_mut_slice(),
-                2 * index,
-                2 * index,
-                2 * usize::from(count),
+                saved.variable_offset + index * 2,
+                index * 2,
+                usize::from(count) * 2,
+                &mut self.memory.values,
             )
         };
-        if source_byte + length > 2 * source.len()
-            || destination_byte + length > 2 * destination.len()
+        if memory_at + length > words.len() * 2
+            || file_at + length > bytes.len()
+            || (alias.is_none() && index + usize::from(count) > asd::VARIABLES)
         {
             return Err(ErrorKind::Bounds("save word span"));
         }
-        for index in 0..length {
-            let at = source_byte + index;
-            let byte = (source[at / 2] >> (8 * (at % 2))) & 255;
-            let at = destination_byte + index;
-            let shift = 8 * (at % 2);
-            destination[at / 2] = (destination[at / 2] & !(255 << shift)) | (byte << shift);
+        for i in 0..length {
+            let at = memory_at + i;
+            let shift = (at % 2) * 8;
+            if write {
+                bytes[file_at + i] = (words[at / 2] >> shift) as u8;
+            } else {
+                words[at / 2] =
+                    (words[at / 2] & !(255 << shift)) | (u16::from(bytes[file_at + i]) << shift);
+            }
         }
-        Ok(length != 0)
+        if write && length == 0 {
+            bytes.truncate(file_at);
+        }
+        Ok(write)
     }
+
+    pub(super) fn save_graphics_command(&mut self, opcode: Opcode, values: &[u16]) {
+        let mut put = |at: usize, value: u16| {
+            self.saved_graphics[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        };
+        match (opcode.bytes(), values) {
+            (b"ZM", &[n]) => put(2, n),
+            (b"ZS", &[n]) => put(0, n),
+            (b"ZC", &[mode @ 0..=6, n]) => put(4 + usize::from(mode) * 2, n),
+            ([b'B', mode @ (1 | 3)], &[slot @ 1..=100, x, y, w, h, save]) => {
+                let at = 20 + if *mode == 3 { 101 * 16 } else { 0 } + usize::from(slot - 1) * 16;
+                for (i, value) in [
+                    x,
+                    y,
+                    x.wrapping_add(w).wrapping_sub(1),
+                    y.wrapping_add(h).wrapping_sub(1),
+                    save,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    put(at + 2 * i, value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn slot_from_operand(vm: &Vm, operands: &[Operand<'_>], index: usize) -> Result<u16, ErrorKind> {
+    Ok(slot(vm.value(operands, index)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vm::memory::Alias;
-
-    #[test]
-    fn array_transfers_keep_native_byte_units_and_partial_words() {
-        let mut live = Memory::new().unwrap();
-        live.allocate(1, 4).unwrap();
-        live.arrays[1][..4].copy_from_slice(&[0x1122, 0x3344, 0x5566, 0x7788]);
-        live.aliases[2] = Some(Alias {
-            base: 1,
-            offset: 1,
-            array: 1,
-        });
-        let mut saved = Save {
-            slot: 0,
-            memory: live.snapshot().unwrap(),
-            modified: timestamp(0),
-        };
-        live.arrays[1].fill(0xaabb);
-        saved.transfer(&mut live, 2, 3, false).unwrap();
-        assert_eq!(&live.arrays[1][..4], &[0xaabb, 0x4411, 0xaa33, 0xaabb]);
-        live.arrays[1][1] = 0x99ee;
-        saved.transfer(&mut live, 2, 1, true).unwrap();
-        assert_eq!(&saved.memory.arrays[1][..2], &[0xee22, 0x3344]);
-        assert!(matches!(
-            saved.transfer(&mut live, 2, 20, true),
-            Err(ErrorKind::Bounds("save word span"))
-        ));
-    }
-
-    #[test]
-    fn saved_arrays_end_after_n_words_without_dc_padding() {
-        let mut live = Memory::new().unwrap();
-        live.allocate(1, 4).unwrap();
-        live.aliases[2] = Some(Alias {
-            base: 1,
-            offset: 1,
-            array: 1,
-        });
-        let mut saved = Save {
-            slot: 0,
-            memory: live.snapshot().unwrap(),
-            modified: timestamp(0),
-        };
-        // The file side seeks one byte into the 8-byte array record.
-        assert!(saved.transfer(&mut live, 2, 7, true).unwrap());
-        assert!(saved.transfer(&mut live, 2, 7, false).unwrap());
-        for write in [true, false] {
-            assert!(matches!(
-                saved.transfer(&mut live, 2, 8, write),
-                Err(ErrorKind::Bounds("save word span"))
-            ));
+    struct Environment;
+    impl Host for Environment {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 {
+            0
+        }
+        fn advance(&mut self, _: u32) {}
+        fn random(&mut self, _: u16) -> u16 {
+            1
         }
     }
 
     #[test]
-    fn absent_saved_arrays_leave_live_words_untouched() {
-        let mut live = Memory::new().unwrap();
-        let mut saved = Save {
-            slot: 0,
-            memory: live.snapshot().unwrap(),
-            modified: timestamp(0),
-        };
-        live.allocate(1, 4).unwrap();
-        live.arrays[1].fill(123);
-        live.aliases[2] = Some(Alias {
+    fn full_round_trip_restores_native_regions_and_keeps_unsaved_live_state() {
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        vm.memory.values[10] = 700;
+        vm.memory.set_string(1, b"longer").unwrap();
+        vm.memory.set_string(1, b"a").unwrap();
+        vm.memory.allocate(1, 4).unwrap();
+        vm.memory.saved_arrays[1] = true;
+        vm.memory.arrays[1].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        vm.stack.push(Frame::Words {
+            base: 10,
+            values: vec![4, 5],
+        });
+        vm.stack_bytes = 9;
+        vm.push(false).unwrap();
+        vm.page = 12;
+        vm.offset = Some(0x148f);
+        vm.push(true).unwrap();
+        vm.page = 33;
+        vm.offset = Some(0xbf);
+        let bytes = vm.save_bytes().unwrap();
+        assert_eq!(
+            asd::Save::read(&bytes).unwrap().stack_state,
+            [1, 1, 0, 0, 0]
+        );
+        vm.memory.values[10] = 900;
+        vm.memory.strings[0].fill(0);
+        vm.memory.arrays[1].fill(99);
+        vm.memory.aliases[2] = Some(Alias {
             base: 1,
             offset: 0,
             array: 1,
         });
-        assert!(!saved.transfer(&mut live, 2, 2, false).unwrap());
-        assert!(!saved.transfer(&mut live, 2, 2, true).unwrap());
-        assert_eq!(live.arrays[1], [123; 6]);
+        vm.load_bytes(&bytes, &mut Environment).unwrap();
+        assert_eq!(vm.memory.values[10], 700);
+        assert_eq!(&vm.memory.strings[0][..7], b"a\0nger\0");
+        assert_eq!(vm.memory.arrays[1], [1, 2, 3, 4, 99, 99]);
+        assert!(vm.memory.aliases[2].is_some());
+        assert_eq!(vm.save_bytes().unwrap(), bytes);
+        vm.pop(true).unwrap();
+        vm.pop(false).unwrap();
+        assert!(matches!(&vm.stack[0],Frame::Words{base:10,values} if values == &[4,5]));
+    }
+
+    #[test]
+    fn partial_array_transfers_keep_byte_units_and_the_unsaved_dc_padding() {
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        vm.memory.allocate(1, 4).unwrap();
+        vm.memory.saved_arrays[1] = true;
+        vm.memory.arrays[1][..4].copy_from_slice(&[0x1122, 0x3344, 0x5566, 0x7788]);
+        vm.memory.aliases[2] = Some(Alias {
+            base: 1,
+            offset: 1,
+            array: 1,
+        });
+        let mut bytes = vm.save_bytes().unwrap();
+        vm.memory.arrays[1].fill(0xaabb);
+        vm.transfer(&mut bytes, 2, 3, false).unwrap();
+        assert_eq!(&vm.memory.arrays[1][..4], &[0xaabb, 0x4411, 0xaa33, 0xaabb]);
+        vm.memory.arrays[1][1] = 0x99ee;
+        vm.transfer(&mut bytes, 2, 1, true).unwrap();
+        assert_eq!(
+            &asd::Save::read(&bytes).unwrap().arrays[0].bytes[..4],
+            &[0x22, 0xee, 0x44, 0x33]
+        );
+        for write in [false, true] {
+            assert!(vm.transfer(&mut bytes, 2, 8, write).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_load_is_atomic_and_copy_replaces_while_qd_keeps_the_old_tail() {
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        vm.memory.allocate(1, 4).unwrap();
+        vm.memory.saved_arrays[1] = true;
+        let bytes = vm.save_bytes().unwrap();
+        vm.memory.allocate(1, 5).unwrap();
+        vm.memory.values[10] = 900;
+        assert!(vm.load_bytes(&bytes, &mut Environment).is_err());
+        assert_eq!(vm.memory.values[10], 900);
+        let mut store = MemoryStore::default();
+        store.write(0, &[1, 2, 3, 4], WriteMode::KeepTail).unwrap();
+        store.write(0, &[5], WriteMode::KeepTail).unwrap();
+        assert_eq!(store.read(0).unwrap(), [5, 2, 3, 4]);
+        store.write(0, &[6], WriteMode::Replace).unwrap();
+        assert_eq!(store.read(0).unwrap(), [6]);
+    }
+
+    #[test]
+    fn zero_length_native_writes_truncate_but_a_missing_array_does_not_write() {
+        use crate::sco::ExecutablePage;
+        let mut page = b"S350".to_vec();
+        page.extend(32u32.to_le_bytes());
+        page.extend(39u32.to_le_bytes());
+        page.resize(32, 0);
+        page.extend(b"QD\x41\x7fZZ\0");
+        let page = ExecutablePage::decode(&page).unwrap();
+        for (empty_stack, empty_array) in [(false, false), (true, false), (false, true)] {
+            let mut vm = Vm::new(100).unwrap();
+            vm.offset = Some(32);
+            if !empty_stack {
+                vm.stack.push(Frame::Words {
+                    base: 10,
+                    values: vec![9],
+                });
+                vm.stack_bytes = 7;
+            }
+            if empty_array {
+                vm.memory.allocate(1, 0).unwrap();
+                vm.memory.saved_arrays[1] = true;
+            }
+            let mut old = vm.save_bytes().unwrap();
+            let size = old.len();
+            old.extend([0x5a; 23]);
+            vm.saves.write(0, &old, WriteMode::Replace).unwrap();
+            vm.step(&page, &mut Environment).unwrap();
+            let actual = vm.saves.read(0).unwrap();
+            assert_eq!(
+                actual.len(),
+                size + if empty_stack || empty_array { 0 } else { 23 }
+            );
+            if !empty_stack && !empty_array {
+                assert_eq!(&actual[size..], &[0x5a; 23]);
+            }
+        }
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        let mut bytes = vm.save_bytes().unwrap();
+        assert!(vm.transfer(&mut bytes, 10, 0, true).unwrap());
+        assert_eq!(bytes.len(), 256 + 16 + 20);
+        vm.memory.allocate(1, 4).unwrap();
+        vm.memory.aliases[2] = Some(Alias {
+            base: 1,
+            offset: 0,
+            array: 1,
+        });
+        let mut bytes = vm.save_bytes().unwrap();
+        let old = bytes.clone();
+        assert!(!vm.transfer(&mut bytes, 2, 1, true).unwrap());
+        assert_eq!(bytes, old);
     }
 }

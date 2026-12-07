@@ -7,6 +7,7 @@ pub mod live;
 pub mod music;
 pub mod runtime;
 mod scene;
+pub mod settings;
 mod surface;
 pub mod timing;
 
@@ -64,6 +65,66 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn capture_to(&self, directory: &std::path::Path) -> std::io::Result<String> {
+        use std::fs::{self, File, OpenOptions};
+        fs::create_dir_all(directory)?;
+        for index in 0..10000 {
+            let name = format!("ALCG{index:04}.BMP");
+            let path = directory.join(&name);
+            let file = if index == 9999 {
+                File::create(&path)
+            } else {
+                OpenOptions::new().write(true).create_new(true).open(&path)
+            };
+            match file {
+                Ok(file) => {
+                    self.write_bmp(file)
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    return Ok(name);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("image capture filename"))
+    }
+    /// 0x4196B9 writes bottom-up indexed rows without adding row padding.
+    pub fn write_bmp(&self, mut out: impl Write) -> Result<(), Error> {
+        if u64::from(self.width) * u64::from(self.height) != self.indices.len() as u64
+            || self.width == 0
+            || self.height == 0
+            || self.indices.len() > u32::MAX as usize - 1078
+        {
+            return Err(Error::Bounds("BMP dimensions"));
+        }
+        let mut header = [0u8; 54];
+        header[..2].copy_from_slice(b"BM");
+        for (at, value) in [
+            (2, self.indices.len() as u32 + 1078),
+            (10, 1078),
+            (14, 40),
+            (18, self.width),
+            (22, self.height),
+            (34, self.indices.len() as u32),
+            (38, 72),
+            (42, 72),
+            (46, 256),
+            (50, 256),
+        ] {
+            header[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        header[26] = 1;
+        header[28] = 8;
+        out.write_all(&header).map_err(Error::Io)?;
+        for color in self.palette {
+            out.write_all(&[color[2], color[1], color[0], 0])
+                .map_err(Error::Io)?;
+        }
+        for row in self.indices.chunks_exact(self.width as usize).rev() {
+            out.write_all(row).map_err(Error::Io)?;
+        }
+        Ok(())
+    }
     pub fn write_png(&self, out: impl Write) -> Result<(), Error> {
         if self.width == 0
             || self.height == 0

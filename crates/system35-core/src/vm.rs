@@ -2,7 +2,7 @@
 
 pub mod audio;
 mod memory;
-mod save;
+pub mod save;
 mod text;
 
 use std::fmt;
@@ -34,6 +34,7 @@ pub enum ErrorKind {
     StepLimit(u64),
     Unimplemented(Opcode),
     Choice(usize),
+    Save(crate::asd::Error),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ impl fmt::Display for Error {
             ErrorKind::StepLimit(limit) => write!(f, "{limit} steps without a message or choice"),
             ErrorKind::Unimplemented(opcode) => write!(f, "unimplemented command {opcode}"),
             ErrorKind::Choice(index) => write!(f, "invalid choice number {index}"),
+            ErrorKind::Save(error) => error.fmt(f),
         }
     }
 }
@@ -70,6 +72,19 @@ impl std::error::Error for Error {}
 
 /// Platform effects and environmental values are supplied by the caller.
 pub trait Host {
+    /// ZZ0 requests the same confirmation as the window's close command.
+    /// Headless hosts stop immediately; a cancelled dialog continues the SCO.
+    fn request_quit(&mut self) -> Result<bool, ErrorKind> {
+        Ok(true)
+    }
+    /// None selects a VM-local store, used by deterministic replay hosts.
+    fn save_store(&mut self) -> Option<&mut dyn save::Store> {
+        None
+    }
+    fn save_notice(&mut self, _: &str) {}
+    fn restore_graphics(&mut self, _: &[u8; crate::asd::GRAPHICS_BYTES]) -> Result<(), ErrorKind> {
+        Ok(())
+    }
     fn command(&mut self, opcode: Opcode, values: &[u16], text: Option<&[u8]>);
     /// Apply a drawing command, retaining a stub in hosts without graphics.
     fn graphics(
@@ -261,14 +276,17 @@ impl Coverage {
 
 enum Frame {
     Call { location: Location, page_call: bool },
-    Words { values: Vec<u16> },
+    Words { values: Vec<u16>, base: u16 },
 }
 
 pub struct Vm {
     page: u32,
     offset: Option<u32>,
     memory: Memory,
-    saves: Vec<save::Save>,
+    saves: save::MemoryStore,
+    save_title: [u8; 32],
+    saved_graphics: [u8; crate::asd::GRAPHICS_BYTES],
+    stack_reserved: u16,
     stack: Vec<Frame>,
     stack_bytes: usize,
     data: Option<Location>,
@@ -300,7 +318,14 @@ impl Vm {
             page: 0,
             offset: None,
             memory: Memory::new().map_err(|kind| Error { location, kind })?,
-            saves: Vec::new(),
+            saves: save::MemoryStore::default(),
+            save_title: {
+                let mut title = [0; 32];
+                title[..10].copy_from_slice(b"System 3.5");
+                title
+            },
+            saved_graphics: save::graphics_defaults(),
+            stack_reserved: 0,
             stack: Vec::new(),
             stack_bytes: 0,
             data: None,
@@ -325,6 +350,15 @@ impl Vm {
     }
     pub fn offset(&self) -> Option<u32> {
         self.offset
+    }
+    /// Resolve a pending page-call cursor from the real header without
+    /// executing an instruction or advancing any host service.
+    pub fn enter_page(&mut self, page: &ExecutablePage<'_>) -> Result<(), ErrorKind> {
+        if page.header.page_id != self.page {
+            return Err(ErrorKind::WrongPage(page.header.page_id));
+        }
+        self.offset.get_or_insert(page.header.header_size);
+        Ok(())
     }
     pub fn coverage(&self) -> &Coverage {
         &self.coverage
@@ -509,7 +543,11 @@ impl Vm {
                 });
                 let index = self.coverage.record(opcode)?;
                 if opcode.bytes() == b"ZZ\0" {
-                    return Ok(Event::Halt);
+                    return Ok(if host.request_quit()? {
+                        Event::Halt
+                    } else {
+                        Event::Continue
+                    });
                 }
                 match self.execute(page, host, opcode, &operands) {
                     Ok(stubbed) => {
@@ -617,7 +655,7 @@ impl Vm {
                 self.stack
                     .try_reserve(1)
                     .map_err(|_| ErrorKind::Allocation("saved words marker"))?;
-                self.stack.push(Frame::Words { values });
+                self.stack.push(Frame::Words { values, base });
                 self.stack_bytes += size;
             }
             b"UG" => {
@@ -749,8 +787,9 @@ impl Vm {
             b"DC" => {
                 let slot = self.value(operands, 0)?;
                 let count = self.value(operands, 1)?;
-                self.value(operands, 2)?;
+                let save = self.value(operands, 2)?;
                 self.memory.allocate(slot, count)?;
+                self.memory.saved_arrays[usize::from(slot)] = save != 0;
             }
             b"DS" => {
                 let base = reference(operands, 0)?;
@@ -837,48 +876,14 @@ impl Vm {
                 self.text.x = self.value(operands, 0)?;
                 self.text.y = self.value(operands, 1)?;
             }
-            b"QD" => {
-                let number = self.value(operands, 0)?;
-                let slot = save::slot(number);
-                let saved = save::Save {
-                    slot,
-                    memory: self.memory.snapshot()?,
-                    modified: save::timestamp(host.ticks()),
-                };
-                if let Some(previous) = self.saves.iter_mut().find(|save| save.slot == slot) {
-                    *previous = saved;
-                } else {
-                    self.saves
-                        .try_reserve(1)
-                        .map_err(|_| ErrorKind::Allocation("save slots"))?;
-                    self.saves.push(saved);
-                }
-                self.memory.write(0, 1)?;
-                host.command(opcode, &[number], None);
-                return Ok(true);
+            b"QD" | b"LD" | b"QC" | b"LP" | b"QP" | b"LT" | b"QT" => {
+                return self.save_command(host, opcode, operands);
             }
-            b"LP" | b"QP" | b"LT" | b"QT" => {
-                let slot = save::slot(self.value(operands, 0)?);
-                let variable = reference(operands, 1)?;
-                let partial = matches!(opcode.bytes(), b"LP" | b"QP");
-                let count = if partial { self.value(operands, 2)? } else { 0 };
-                let mut status = 255;
-                if let Some(saved) = self.saves.iter_mut().find(|save| save.slot == slot) {
-                    if partial {
-                        let write = opcode.bytes() == b"QP";
-                        if saved.transfer(&mut self.memory, variable, count, write)? && write {
-                            saved.modified = save::timestamp(host.ticks());
-                        }
-                        status = u16::from(write);
-                    } else {
-                        self.memory.write_words(variable, &saved.modified)?;
-                        status = 0;
-                    }
-                } else if !partial {
-                    self.memory.write_words(variable, &[0; 6])?;
-                }
-                self.memory.write(0, status)?;
-                return Ok(true);
+            b"QB" => {
+                self.value(operands, 0)?;
+                self.value(operands, 1)?;
+                reference(operands, 2)?;
+                self.value(operands, 3)?;
             }
             b"NB" => {
                 let count = usize::from(self.value(operands, 2)?);
@@ -979,8 +984,8 @@ impl Vm {
             | b"CD" | b"CE" | b"CL" | b"CM" | b"CP" | b"EC" | b"EE" | b"EG" | b"ES" | b"PF\0"
             | b"PF\x01" | b"PF\x02" | b"PF\x03" | b"PW\0" | b"PW\x01" | b"PW\x02" | b"PW\x03"
             | b"J\x01" | b"J\x02" | b"J\x03" | b"J\x04" | b"G\x01" | b"ZG" | b"ZC" | b"ZM"
-            | b"ZS" | b"ZE" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02" | b"B\x03" | b"B\x04"
-            | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
+            | b"ZS" | b"ZE" | b"ZF" | b"ZD\0" | b"ZD\x01" | b"B\x01" | b"B\x02" | b"B\x03"
+            | b"B\x04" | b"ZL" | b"ZH" | b"ZW" | b"ZB" => {
                 let mut values = [0; 16];
                 let mut count = 0;
                 let mut text = None;
@@ -1011,6 +1016,22 @@ impl Vm {
                     _ => {}
                 }
                 host.command(opcode, &values[..count], text);
+                self.save_graphics_command(opcode, &values[..count]);
+                if opcode.bytes() == b"MT"
+                    && let Some(bytes) = text
+                {
+                    let count = (bytes.len() + 13).min(32);
+                    for (out, &byte) in self
+                        .save_title
+                        .iter_mut()
+                        .zip(bytes.iter().chain(b" - System 3.5"))
+                    {
+                        *out = byte;
+                    }
+                    if count < 32 {
+                        self.save_title[count] = 0;
+                    }
+                }
                 return self.graphic(host, opcode, &values[..count], text);
             }
             _ => return Err(ErrorKind::Unimplemented(opcode)),

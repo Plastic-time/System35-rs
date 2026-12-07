@@ -63,6 +63,10 @@ pub struct Pump {
 }
 
 pub trait Window {
+    fn skip(&self) -> bool {
+        false
+    }
+    fn clear_skip(&mut self) {}
     fn ticks(&self) -> u32;
     fn pump(&mut self) -> Result<Pump, Error>;
     /// One native Peek/Dispatch boundary, separate from UI responsiveness.
@@ -96,6 +100,7 @@ pub fn poll_key(
             window.idle();
         }
     }
+    window.clear_skip();
     pump(window)?;
     window.audio_pump()?;
     let mut mask = window.key(1);
@@ -126,6 +131,9 @@ pub fn wait_key(window: &mut impl Window, state: &mut KeyRepeat, mode: u16) -> R
         return Ok(0);
     }
     loop {
+        if mode == 0 && window.skip() {
+            return Ok(0);
+        }
         let keys = poll_key(window, state, mode == 0)?;
         if keys != 0 {
             return Ok(keys);
@@ -179,6 +187,9 @@ pub fn y3(window: &mut impl Window, frames: u16, interrupt: bool) -> Result<u16,
 
 /// The system cursor and menu pointer of a window, in client coordinates.
 pub trait MenuWindow: Window {
+    fn cursor_steps(&self) -> Option<u16> {
+        Some(8)
+    }
     fn client_to_screen(&self, point: (i32, i32)) -> Result<(i32, i32), Error>;
     /// None when the desktop rejects GetCursorPos.
     fn cursor_position(&self) -> Option<(i32, i32)>;
@@ -190,6 +201,9 @@ pub trait MenuWindow: Window {
 
 /// `0x4224A6` calls `0x422C41` when a menu opens with the cursor outside it.
 pub fn enter_menu(window: &mut impl MenuWindow, menu: &mut MenuInput) -> Result<(), Error> {
+    let Some(steps) = window.cursor_steps() else {
+        return Ok(());
+    };
     let Some(target) = menu.cursor_target() else {
         return Ok(());
     };
@@ -197,7 +211,7 @@ pub fn enter_menu(window: &mut impl MenuWindow, menu: &mut MenuInput) -> Result<
     // 0x422C51 ignores a failed GetCursorPos and interpolates from an
     // uninitialized point. Start at the target instead.
     let start = window.cursor_position().unwrap_or(target);
-    let mut motion = timing::CursorMotion::menu(start, target, window.ticks());
+    let mut motion = timing::CursorMotion::new(start, target, steps, window.ticks());
     while !motion.finished() {
         if let Some(point) = motion.poll(window.ticks()) {
             window.set_cursor_position(point)?;

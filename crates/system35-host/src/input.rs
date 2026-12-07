@@ -42,6 +42,17 @@ pub fn project_menu(
     client: (u32, u32),
     viewport: (u32, u32),
 ) -> Result<(Rect, u32), Error> {
+    project_menu_height(rect, row, count, client, viewport, false)
+}
+
+pub fn project_menu_height(
+    rect: Rect,
+    row: u16,
+    count: usize,
+    client: (u32, u32),
+    viewport: (u32, u32),
+    fixed: bool,
+) -> Result<(Rect, u32), Error> {
     if viewport.0 == 0
         || viewport.1 == 0
         || viewport.0 > crate::MAX_SIDE
@@ -57,7 +68,12 @@ pub fn project_menu(
     let left = x(i64::from(rect.x));
     let top = y(i64::from(rect.y));
     let right = x(i64::from(rect.x) + i64::from(rect.width) - 1);
-    let bottom = y(i64::from(rect.y) + i64::from(row) * count as i64);
+    let bottom = y(i64::from(rect.y)
+        + if fixed {
+            i64::from(rect.height) - 1
+        } else {
+            i64::from(row) * count as i64
+        });
     let rect = Rect::new(
         i32::try_from(left).map_err(|_| Error::Bounds("menu projection"))?,
         i32::try_from(top).map_err(|_| Error::Bounds("menu projection"))?,
