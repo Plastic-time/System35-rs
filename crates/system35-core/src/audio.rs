@@ -4,6 +4,7 @@ use std::collections::TryReserveError;
 use std::fmt;
 use std::time::Duration;
 
+pub mod completion;
 pub mod cue;
 pub mod wav;
 

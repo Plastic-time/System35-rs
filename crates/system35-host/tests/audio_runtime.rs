@@ -287,6 +287,7 @@ struct Captured {
     frames: Vec<[i16; 2]>,
     sources: Vec<(Trace, Pcm)>,
     events: Vec<Trace>,
+    write_results: Vec<(Trace, bool)>,
     queued: u64,
     resets: u32,
     instant: bool,
@@ -328,6 +329,14 @@ impl OutputSink for Capture {
     }
     fn event(&mut self, event: &Trace) -> io::Result<()> {
         self.0.lock().unwrap().events.push(*event);
+        Ok(())
+    }
+    fn effect_write_result(&mut self, event: &Trace, accepted: bool) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .write_results
+            .push((*event, accepted));
         Ok(())
     }
 }
@@ -449,7 +458,12 @@ fn preparation_cuts_a_voice_before_external_metadata_work_without_emitting_a_com
     wait_for(|| state.lock().unwrap().queued == 2205);
     let before = state.lock().unwrap().events.len();
     runtime.prepare(event(Source::Effect(2), 1)).unwrap();
-    assert_eq!(runtime.snapshot().unwrap().effect, None);
+    // Closing before a replacement load does not clear the original active
+    // flag. The closed handle's position policy is zero until the next play.
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().elapsed_frames,
+        0
+    );
     {
         let state = state.lock().unwrap();
         assert_eq!(state.queued, 0);
@@ -492,6 +506,8 @@ fn worker_preloads_once_and_captures_every_effect_write_without_a_device() {
     runtime.submit(event(Source::Effect(1), 3)).unwrap();
     runtime.flush().unwrap();
     wait_for(|| {
+        runtime.flush().unwrap();
+        runtime.pump(123).unwrap();
         state
             .lock()
             .unwrap()
@@ -615,4 +631,442 @@ fn a_missing_source_leaves_no_voice_and_preload_errors_reach_the_caller() {
         runtime.finish().unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn eof_without_a_message_pump_keeps_the_logical_effect_active() {
+    let state = Arc::new(Mutex::new(Captured {
+        instant: true,
+        ..Captured::default()
+    }));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 4])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    wait_for(|| state.lock().unwrap().frames.len() >= 441);
+    runtime.flush().unwrap();
+    let effect = runtime
+        .snapshot()
+        .unwrap()
+        .effect
+        .expect("physical EOF must wait for a DONE dispatch");
+    assert_eq!(effect.elapsed_frames, 4);
+    assert_eq!(state.lock().unwrap().sources.len(), 1);
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn an_effect_is_not_rewritten_at_eof_before_a_message_pump() {
+    let state = Arc::new(Mutex::new(Captured {
+        instant: true,
+        ..Captured::default()
+    }));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 4])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 2)).unwrap();
+    wait_for(|| state.lock().unwrap().frames.len() >= 441);
+    runtime.flush().unwrap();
+    let writes = state.lock().unwrap().sources.len();
+    assert_eq!(writes, 1, "a write needs a DONE dispatch");
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn one_old_done_closes_a_replacement_and_preserves_its_reset_done_for_the_next_pump() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(0).unwrap(); // The first SP handler dispatches its OPEN.
+    runtime.prepare(event(Source::Effect(2), 1)).unwrap();
+    runtime.submit(event(Source::Effect(2), 1)).unwrap();
+    runtime.flush().unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().source,
+        Source::Effect(2)
+    );
+    runtime.pump(123).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    // Loading effect 3 filters CLOSE, preserving OPEN and DONE from effect 2.
+    runtime.submit(event(Source::Effect(3), 1)).unwrap();
+    runtime.flush().unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(123).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(124).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn replacement_close_filter_keeps_an_older_open_before_the_reset_done() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state)),
+        Box::new(|_| Ok(Some(pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.prepare(event(Source::Effect(2), 1)).unwrap();
+    runtime.submit(event(Source::Effect(2), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(100).unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.map(|voice| voice.source),
+        Some(Source::Effect(2)),
+        "the CLOSE-only filter must leave the older OPEN before the reset DONE"
+    );
+    runtime.pump(200).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn failed_load_and_repeated_preparation_do_not_close_the_same_device_twice() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|source| Ok((source != Source::Effect(2)).then(|| pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(0).unwrap(); // OPEN does not set the native ready flag.
+    runtime.prepare(event(Source::Effect(2), 1)).unwrap();
+    runtime.prepare(event(Source::Effect(2), 1)).unwrap();
+    runtime.submit(event(Source::Effect(2), 1)).unwrap();
+    runtime.flush().unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().source,
+        Source::Effect(1),
+        "a failed replacement load retains the old logical active flag"
+    );
+    runtime.pump(100).unwrap(); // The reset DONE closes the stale logical voice.
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    runtime.pump(200).unwrap(); // Exactly one physical CLOSE remains.
+
+    runtime.submit(event(Source::Effect(3), 1)).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    state.lock().unwrap().queued = 0;
+    runtime.flush().unwrap();
+    runtime.pump(300).unwrap(); // OPEN of voice 3, with no duplicate old CLOSE.
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(400).unwrap();
+    assert!(
+        runtime.snapshot().unwrap().effect.is_none(),
+        "repeated prepare must not leave extra CLOSE messages ahead of this DONE"
+    );
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn an_open_message_occupies_one_pump_before_a_natural_done() {
+    let state = Arc::new(Mutex::new(Captured {
+        instant: true,
+        ..Captured::default()
+    }));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 4])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    wait_for(|| state.lock().unwrap().frames.len() >= 441);
+    runtime.flush().unwrap();
+    runtime.pump(100).unwrap();
+    assert!(
+        runtime.snapshot().unwrap().effect.is_some(),
+        "WOM_OPEN must occupy this dispatch before the queued natural DONE"
+    );
+    runtime.pump(200).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn an_open_only_queue_is_dispatched_before_the_buffer_is_returned() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    runtime.pump(100).unwrap(); // No DONE exists yet, but OPEN must dispatch.
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    state.lock().unwrap().queued = 0;
+    runtime.flush().unwrap();
+    runtime.pump(200).unwrap();
+    assert!(
+        runtime.snapshot().unwrap().effect.is_none(),
+        "the earlier OPEN-only pump must leave DONE at the queue head"
+    );
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn an_open_between_two_done_messages_preserves_the_next_three_voice_replacement() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state)),
+        Box::new(|_| Ok(Some(pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(0).unwrap(); // The first SP handler dispatches its OPEN.
+    runtime.submit(event(Source::Effect(2), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(100).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    // The old DONE closed voice 2 and posted another DONE behind its OPEN.
+    // This unrelated handler dispatches only OPEN, leaving that DONE pending.
+    runtime.pump(200).unwrap();
+    runtime.submit(event(Source::Effect(3), 1)).unwrap();
+    runtime.flush().unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(300).unwrap();
+    assert!(
+        runtime.snapshot().unwrap().effect.is_none(),
+        "voice 2's DONE must survive the intervening OPEN dispatch"
+    );
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn a_stale_done_decrements_the_new_count_but_a_busy_write_does_not_restart_it() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 1000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(0).unwrap(); // The first SP handler dispatches its OPEN.
+    runtime.prepare(event(Source::Effect(2), 2)).unwrap();
+    runtime.submit(event(Source::Effect(2), 2)).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    let before = {
+        let state = state.lock().unwrap();
+        (state.resets, state.frames.len())
+    };
+    runtime.pump(123).unwrap();
+    let snapshot = runtime.snapshot().unwrap().effect.unwrap();
+    assert_eq!(snapshot.remaining_repeats, Some(1));
+    assert_eq!(snapshot.elapsed_frames, 0);
+    let after = {
+        let state = state.lock().unwrap();
+        (
+            state.resets,
+            state.frames.len(),
+            state.write_results.last().unwrap().1,
+        )
+    };
+    assert_eq!(after, (before.0, before.1, false));
+    state.lock().unwrap().queued = 0;
+    runtime.flush().unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(123).unwrap(); // OPEN precedes the physical DONE of voice 2.
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    runtime.pump(123).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_none());
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn eof_positions_freeze_until_pump_and_successful_rewrites_accumulate_consumed_samples() {
+    let state = Arc::new(Mutex::new(Captured {
+        instant: true,
+        ..Captured::default()
+    }));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 4])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 0)).unwrap();
+    wait_for(|| state.lock().unwrap().frames.len() >= 441);
+    runtime.flush().unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().elapsed_frames,
+        4
+    );
+    runtime.flush().unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().elapsed_frames,
+        4
+    );
+    runtime.pump(100).unwrap(); // OPEN consumes one ordinary dispatch.
+    runtime.pump(123).unwrap();
+    wait_for(|| state.lock().unwrap().sources.len() >= 2);
+    runtime.flush().unwrap();
+    assert_eq!(
+        runtime.snapshot().unwrap().effect.unwrap().elapsed_frames,
+        8
+    );
+    assert_eq!(
+        runtime
+            .snapshot()
+            .unwrap()
+            .effect
+            .unwrap()
+            .remaining_repeats,
+        None
+    );
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn effect_rewrites_keep_the_existing_fade_gain_and_deadline() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[10000; 441])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 3)).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    runtime.pump(0).unwrap(); // OPEN, before any samples have been consumed.
+    let mut fade = event(Source::Effect(1), 3);
+    fade.action = Action::Fade;
+    fade.command = opcode(b"ST");
+    fade.fade_ms = 100;
+    runtime.submit(fade).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+
+    // Consume 50 ms, then dispatch the first pass's physical completion.
+    let second_start = state.lock().unwrap().frames.len();
+    state.lock().unwrap().queued = 0;
+    runtime.flush().unwrap();
+    runtime.pump(50).unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    let second_first = state.lock().unwrap().frames[second_start];
+    assert_eq!(
+        second_first, [4999; 2],
+        "the accepted second write must emit PCM at the existing 50 ms fade gain"
+    );
+
+    // The same fade expires at 100 ms; another accepted write cannot extend it.
+    let third_start = state.lock().unwrap().frames.len();
+    state.lock().unwrap().queued = 0;
+    runtime.flush().unwrap();
+    runtime.pump(100).unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    let third_first = state.lock().unwrap().frames[third_start];
+    assert_eq!(
+        third_first, [0; 2],
+        "a rewrite must retain the fade deadline"
+    );
+    let accepted = state
+        .lock()
+        .unwrap()
+        .write_results
+        .iter()
+        .filter(|(_, accepted)| *accepted)
+        .count();
+    assert_eq!(accepted, 3);
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn resetting_the_mixed_queue_for_volume_does_not_post_an_effect_done() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 10000])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    runtime.flush().unwrap();
+    let mut volume = event(Source::Effect(1), 1);
+    volume.action = Action::Volume;
+    volume.command = opcode(b"SV");
+    runtime.submit(volume).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(123).unwrap();
+    assert!(runtime.snapshot().unwrap().effect.is_some());
+    let count = state.lock().unwrap().sources.len();
+    assert_eq!(count, 1);
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn repeat_and_end_events_use_dispatch_time_instead_of_the_eof_time() {
+    let state = Arc::new(Mutex::new(Captured {
+        instant: true,
+        ..Captured::default()
+    }));
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 4])))),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 2)).unwrap();
+    wait_for(|| state.lock().unwrap().frames.len() >= 441);
+    runtime.flush().unwrap();
+    runtime.pump(100).unwrap(); // OPEN is not a completion callback.
+    runtime.pump(700).unwrap();
+    runtime.flush().unwrap();
+    runtime.pump(900).unwrap();
+    let timestamps: Vec<_> = state
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .filter(|event| matches!(event.action, Action::Repeat | Action::End))
+        .map(|event| (event.action, event.milliseconds))
+        .collect();
+    assert_eq!(timestamps, [(Action::Repeat, 700), (Action::End, 900)]);
+    runtime.finish().unwrap();
+}
+
+#[test]
+fn an_empty_notification_pump_does_not_wait_for_an_unrelated_loader() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let (entered, waiting) = std::sync::mpsc::sync_channel(1);
+    let (release, gate) = std::sync::mpsc::sync_channel(1);
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state)),
+        Box::new(move |_| {
+            entered.send(()).unwrap();
+            gate.recv()
+                .map_err(|_| io::Error::other("loader gate closed"))?;
+            Ok(Some(pcm(&[1000; 4])))
+        }),
+    )
+    .unwrap();
+    runtime.submit(event(Source::Effect(1), 1)).unwrap();
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (done, answer) = std::sync::mpsc::sync_channel(1);
+    let pumping = thread::spawn(move || {
+        let result = runtime.pump(100);
+        done.send(result).unwrap();
+        runtime
+    });
+    let observed = answer.recv_timeout(Duration::from_millis(200));
+    release.send(()).unwrap();
+    let mut runtime = pumping.join().unwrap();
+    runtime.finish().unwrap();
+    assert!(
+        observed.is_ok(),
+        "an empty notification queue waited for source I/O"
+    );
+    observed.unwrap().unwrap();
 }

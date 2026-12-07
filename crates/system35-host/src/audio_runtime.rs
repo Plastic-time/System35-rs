@@ -9,6 +9,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use system35_core::audio::Pcm;
+use system35_core::audio::completion::{DoneAction, EffectCompletionState};
 use system35_core::vm::audio::{Action, Source, Trace, fade_volume};
 
 pub const OUTPUT_RATE: u32 = 44100;
@@ -18,11 +19,18 @@ pub trait OutputSink: Send {
     fn write(&mut self, frames: &[[i16; 2]]) -> io::Result<()>;
     fn queued_frames(&mut self) -> io::Result<u64>;
     fn reset(&mut self) -> io::Result<()>;
-    /// A complete source buffer before resampling, gain or mixing.
+    /// A complete source buffer before resampling, gain or mixing. For effects,
+    /// this records every modeled write attempt, including a rejected busy
+    /// write. `effect_write_result` reports whether the attempt was accepted.
     fn source(&mut self, _: &Trace, _: &Pcm) -> io::Result<()> {
         Ok(())
     }
     fn event(&mut self, _: &Trace) -> io::Result<()> {
+        Ok(())
+    }
+    /// Result of a modeled effect-header write, separate from mixed output
+    /// backpressure. No native driver error code is implied by rejection.
+    fn effect_write_result(&mut self, _: &Trace, _: bool) -> io::Result<()> {
         Ok(())
     }
 }
@@ -271,46 +279,255 @@ impl Mixer {
     }
 
     fn notifications(&mut self, frame: u64) -> io::Result<Vec<(Trace, Arc<Pcm>)>> {
-        let fade_finished = self.fade_finished(frame);
         let mut events = Vec::new();
-        for (music, slot) in [(true, &mut self.music), (false, &mut self.effect)] {
-            let Some(voice) = slot else {
-                continue;
-            };
-            let cycle = voice.elapsed(frame) / voice.pcm.frame_count();
-            let complete =
-                voice.cycles.is_some_and(|limit| cycle >= limit) || (!music && fade_finished);
-            let through = voice.cycles.map_or(cycle, |limit| cycle.min(limit));
-            if through.saturating_sub(voice.notified_cycles) > 1024 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "more than 1024 audio repeats in one output interval",
-                ));
-            }
-            for next in voice.notified_cycles + 1..=through {
-                let ended = voice.cycles == Some(next);
-                let mut event = voice.trace;
-                event.action = if ended { Action::End } else { Action::Repeat };
-                event.milliseconds = event.milliseconds.saturating_add(
-                    (u128::from(voice.pcm.frame_count()) * u128::from(next) * 1000
-                        / u128::from(voice.pcm.sample_rate))
-                    .min(u128::from(u64::MAX)) as u64,
-                );
-                event.repeats = voice.cycles.map_or(0, |limit| {
-                    limit.saturating_sub(next).min(u64::from(u16::MAX)) as u16
-                });
-                events.push((event, voice.pcm.clone()));
-            }
-            voice.notified_cycles = through;
-            if complete {
-                *slot = None;
-            }
+        // Music keeps its existing continuous schedule. Effect completion is
+        // handled separately, after an explicit window-message dispatch.
+        let slot = &mut self.music;
+        let Some(voice) = slot else {
+            return Ok(events);
+        };
+        let cycle = voice.elapsed(frame) / voice.pcm.frame_count();
+        let complete = voice.cycles.is_some_and(|limit| cycle >= limit);
+        let through = voice.cycles.map_or(cycle, |limit| cycle.min(limit));
+        if through.saturating_sub(voice.notified_cycles) > 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "more than 1024 audio repeats in one output interval",
+            ));
         }
-        if self.effect.is_none() {
-            self.fade = None;
+        for next in voice.notified_cycles + 1..=through {
+            let ended = voice.cycles == Some(next);
+            let mut event = voice.trace;
+            event.action = if ended { Action::End } else { Action::Repeat };
+            event.milliseconds = event.milliseconds.saturating_add(
+                (u128::from(voice.pcm.frame_count()) * u128::from(next) * 1000
+                    / u128::from(voice.pcm.sample_rate))
+                .min(u128::from(u64::MAX)) as u64,
+            );
+            event.repeats = voice.cycles.map_or(0, |limit| {
+                limit.saturating_sub(next).min(u64::from(u16::MAX)) as u16
+            });
+            events.push((event, voice.pcm.clone()));
+        }
+        voice.notified_cycles = through;
+        if complete {
+            *slot = None;
         }
         Ok(events)
     }
+}
+
+struct EffectBuffer {
+    pcm: Arc<Pcm>,
+    trace: Trace,
+    started: u64,
+    elapsed_before: u64,
+    stopped_at: u64,
+}
+
+#[derive(Default)]
+struct EffectPlayback {
+    completion: EffectCompletionState,
+    buffer: Option<EffectBuffer>,
+    device_open: bool,
+}
+
+impl EffectPlayback {
+    fn current_frames(buffer: &EffectBuffer, frame: u64) -> u64 {
+        ((u128::from(frame.saturating_sub(buffer.started)) * u128::from(buffer.pcm.sample_rate)
+            / u128::from(OUTPUT_RATE))
+        .min(u128::from(buffer.pcm.frame_count()))) as u64
+    }
+
+    fn observe(&mut self, frame: u64) -> io::Result<()> {
+        if !self.completion.header_in_queue() {
+            return Ok(());
+        }
+        if let Some(buffer) = &mut self.buffer
+            && Self::current_frames(buffer, frame) == buffer.pcm.frame_count()
+        {
+            self.completion.returned().map_err(completion_error)?;
+            buffer.elapsed_before = buffer
+                .elapsed_before
+                .saturating_add(buffer.pcm.frame_count());
+            buffer.stopped_at = buffer.pcm.frame_count();
+        }
+        Ok(())
+    }
+
+    /// This is the original effect reset, not every mixed-sink queue reset.
+    fn reset(&mut self, mixer: &mut Mixer, frame: u64) -> io::Result<()> {
+        self.observe(frame)?;
+        self.completion.reset().map_err(completion_error)?;
+        if let Some(buffer) = &mut self.buffer {
+            // waveOutReset resets the handle's position, even while its old
+            // active flag survives a failed replacement load.
+            buffer.elapsed_before = 0;
+            buffer.stopped_at = 0;
+        }
+        mixer.effect = None;
+        mixer.fade = None;
+        Ok(())
+    }
+
+    fn close_device(&mut self, mixer: &mut Mixer, frame: u64) -> io::Result<()> {
+        self.reset(mixer, frame)?;
+        // Closing before loading leaves the original active flag unchanged.
+        // A later prepare on this already-closed device cannot post CLOSE twice.
+        if self.device_open {
+            self.completion.enqueue_closed().map_err(completion_error)?;
+            self.device_open = false;
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, mixer: &mut Mixer, trace: Trace, pcm: Arc<Pcm>) -> io::Result<()> {
+        // Native SP reaches its CLOSE-only wait only after a successful load.
+        // OPEN and old DONE entries stay in their ordinary FIFO order.
+        self.completion.prepare();
+        self.completion.start(trace.repeats);
+        self.completion.enqueue_opened().map_err(completion_error)?;
+        self.device_open = true;
+        self.completion.write_result(true);
+        self.buffer = Some(EffectBuffer {
+            pcm: pcm.clone(),
+            trace,
+            started: mixer.position,
+            elapsed_before: 0,
+            stopped_at: 0,
+        });
+        let mut physical = trace;
+        physical.repeats = 1;
+        mixer.apply(physical, Some(pcm))
+    }
+
+    fn snapshot(&self, frame: u64) -> Option<VoiceSnapshot> {
+        if !self.completion.logical_active() {
+            return None;
+        }
+        let buffer = self.buffer.as_ref()?;
+        let position = if self.completion.header_in_queue() {
+            Self::current_frames(buffer, frame)
+        } else {
+            buffer.stopped_at
+        };
+        Some(VoiceSnapshot {
+            source: buffer.trace.source?,
+            sample_rate: buffer.pcm.sample_rate,
+            position_frames: position,
+            elapsed_frames: buffer.elapsed_before.saturating_add(
+                if self.completion.header_in_queue() {
+                    position
+                } else {
+                    0
+                },
+            ),
+            remaining_repeats: if self.completion.infinite() {
+                None
+            } else {
+                Some(self.completion.remaining().min(u32::from(u16::MAX)) as u16)
+            },
+        })
+    }
+
+    fn pump(
+        &mut self,
+        sink: &mut dyn OutputSink,
+        mixer: &mut Mixer,
+        frame: u64,
+        milliseconds: u64,
+    ) -> io::Result<()> {
+        self.observe(frame)?;
+        let action = self.completion.dispatch_one();
+        if action == DoneAction::Ignore {
+            return Ok(());
+        }
+        let Some(buffer) = &mut self.buffer else {
+            return Ok(());
+        };
+        let mut event = buffer.trace;
+        event.action = if action == DoneAction::TryWrite {
+            Action::Repeat
+        } else {
+            Action::End
+        };
+        event.milliseconds = milliseconds;
+        event.volume = mixer.volume;
+        event.repeats = if self.completion.infinite() {
+            0
+        } else {
+            self.completion.remaining().min(u32::from(u16::MAX)) as u16
+        };
+        sink.event(&event)?;
+        if action == DoneAction::TryWrite {
+            // Software device policy: do not submit a reused header twice
+            // while it is in queue. A failed original write is not retried.
+            let accepted = self.device_open && !self.completion.header_in_queue();
+            sink.source(&event, &buffer.pcm)?;
+            sink.effect_write_result(&event, accepted)?;
+            self.completion.write_result(accepted);
+            if accepted {
+                reset_mix(sink, mixer)?;
+                buffer.started = mixer.position;
+                buffer.stopped_at = 0;
+                let mut physical = event;
+                physical.action = Action::Play;
+                physical.repeats = 1;
+                // A header rewrite retains the current device gain and the
+                // same fade deadline. It is not a new SP command.
+                let fade = mixer.fade;
+                mixer.apply(physical, Some(buffer.pcm.clone()))?;
+                mixer.fade = fade;
+            }
+        } else {
+            reset_mix(sink, mixer)?;
+            self.close_device(mixer, mixer.position)?;
+            self.completion.close();
+            self.buffer = None;
+        }
+        Ok(())
+    }
+}
+
+fn completion_error(error: system35_core::audio::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+fn reset_mix(sink: &mut dyn OutputSink, mixer: &mut Mixer) -> io::Result<()> {
+    let queued = sink.queued_frames()?;
+    mixer.set_position(mixer.position.saturating_sub(queued));
+    sink.reset()
+}
+
+fn playback_snapshot(mixer: &Mixer, effect: &EffectPlayback, frame: u64) -> Snapshot {
+    Snapshot {
+        music: mixer.snapshot(frame).music,
+        effect: effect.snapshot(frame),
+    }
+}
+
+fn publish(
+    shared: &Mutex<Shared>,
+    mixer: &Mixer,
+    effect: &mut EffectPlayback,
+    frame: u64,
+) -> io::Result<()> {
+    effect.observe(frame)?;
+    let mut shared = shared
+        .lock()
+        .map_err(|_| io::Error::other("audio state lock poisoned"))?;
+    shared.snapshot = playback_snapshot(mixer, effect, frame);
+    shared.pending_messages = effect.completion.pending_messages();
+    Ok(())
+}
+
+fn has_physical_voices(mixer: &Mixer, effect: &EffectPlayback) -> bool {
+    mixer.music.is_some() || effect.completion.header_in_queue()
+}
+
+fn is_music(event: &Trace) -> bool {
+    matches!(event.source, Some(Source::Cd(_)))
+        || matches!(event.command.bytes(), b"SS" | b"SF" | b"SL")
 }
 
 fn validate_pcm(pcm: &Pcm) -> io::Result<()> {
@@ -338,10 +555,12 @@ enum Message {
     Prepare(Trace, mpsc::SyncSender<io::Result<()>>),
     Event(Trace),
     Flush(mpsc::SyncSender<io::Result<()>>),
+    Pump(u64, mpsc::SyncSender<io::Result<()>>),
 }
 #[derive(Default)]
 struct Shared {
     snapshot: Snapshot,
+    pending_messages: u32,
     error: Option<(io::ErrorKind, String)>,
 }
 
@@ -435,6 +654,40 @@ impl AudioRuntime {
         self.flush()
     }
 
+    /// Dispatch at most one posted effect OPEN, CLOSE or DONE. Empty queues do not
+    /// send a worker message; querying or flushing does not call this method.
+    pub fn pump(&mut self, milliseconds: u64) -> io::Result<()> {
+        self.check()?;
+        if self
+            .shared
+            .lock()
+            .map_err(|_| io::Error::other("audio state lock poisoned"))?
+            .pending_messages
+            == 0
+        {
+            return Ok(());
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.send(Message::Pump(milliseconds, sender))?;
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(result) => result?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "audio notification pump timed out",
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.finish()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "audio worker stopped before notification dispatch",
+                ));
+            }
+        }
+        self.check()
+    }
+
     /// Positions subtract the sink's queued frames and therefore describe
     /// consumed output, rather than the mixer's approximately 50 ms lead.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
@@ -508,6 +761,7 @@ fn worker(
     let reset = sink.reset();
     if let Ok(mut shared) = shared.lock() {
         shared.snapshot = Snapshot::default();
+        shared.pending_messages = 0;
     }
     result.and(reset)
 }
@@ -520,6 +774,7 @@ fn work(
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let mut mixer = Mixer::new();
+    let mut effect = EffectPlayback::default();
     let mut cache: Vec<(Source, Arc<Pcm>)> = Vec::new();
     let mut cached_bytes = 0;
     let mut output = [[0; 2]; CHUNK_FRAMES];
@@ -533,18 +788,16 @@ fn work(
             ));
         }
         let mut playhead = mixer.position.saturating_sub(queued);
+        effect.observe(playhead)?;
         for (event, pcm) in mixer.notifications(playhead)? {
             sink.event(&event)?;
             if event.action == Action::Repeat && !matches!(event.source, Some(Source::Cd(_))) {
                 sink.source(&event, &pcm)?;
             }
         }
-        shared
-            .lock()
-            .map_err(|_| io::Error::other("audio state lock poisoned"))?
-            .snapshot = mixer.snapshot(playhead);
+        publish(shared, &mixer, &mut effect, playhead)?;
         let message = match receiver.recv_timeout(Duration::from_millis(
-            if queued < TARGET_QUEUED_FRAMES && mixer.has_voices() {
+            if queued < TARGET_QUEUED_FRAMES && has_physical_voices(&mixer, &effect) {
                 0
             } else {
                 2
@@ -558,23 +811,31 @@ fn work(
             match message {
                 Message::Prepare(event, answer) => {
                     queued = sink.queued_frames()?;
-                    mixer.set_position(mixer.position.saturating_sub(queued));
+                    playhead = mixer.position.saturating_sub(queued);
+                    mixer.set_position(playhead);
                     sink.reset()?;
                     queued = 0;
-                    mixer.apply(event, None)?;
-                    shared
-                        .lock()
-                        .map_err(|_| io::Error::other("audio state lock poisoned"))?
-                        .snapshot = mixer.snapshot(mixer.position);
+                    if is_music(&event) {
+                        mixer.apply(event, None)?;
+                    } else {
+                        effect.close_device(&mut mixer, playhead)?;
+                    }
+                    publish(shared, &mixer, &mut effect, mixer.position)?;
                     let _ = answer.send(Ok(()));
                 }
                 Message::Flush(answer) => {
                     let queued = sink.queued_frames()?;
                     playhead = mixer.position.saturating_sub(queued);
-                    shared
-                        .lock()
-                        .map_err(|_| io::Error::other("audio state lock poisoned"))?
-                        .snapshot = mixer.snapshot(playhead);
+                    publish(shared, &mixer, &mut effect, playhead)?;
+                    let _ = answer.send(Ok(()));
+                }
+                Message::Pump(milliseconds, answer) => {
+                    queued = sink.queued_frames()?;
+                    playhead = mixer.position.saturating_sub(queued);
+                    effect.pump(sink, &mut mixer, playhead, milliseconds)?;
+                    queued = sink.queued_frames()?;
+                    playhead = mixer.position.saturating_sub(queued);
+                    publish(shared, &mixer, &mut effect, playhead)?;
                     let _ = answer.send(Ok(()));
                 }
                 Message::Event(event) => {
@@ -595,8 +856,17 @@ fn work(
                         sink.reset()?;
                         queued = 0;
                         mixer.set_position(playhead);
+                        effect.observe(playhead)?;
                         if event.action == Action::Play {
-                            mixer.apply(event, None)?;
+                            if is_music(&event) {
+                                mixer.apply(event, None)?;
+                            } else {
+                                effect.close_device(&mut mixer, playhead)?;
+                            }
+                        } else if event.action == Action::Stop && !is_music(&event) {
+                            effect.close_device(&mut mixer, playhead)?;
+                            effect.completion.close();
+                            effect.buffer = None;
                         }
                     }
                     let pcm = if matches!(event.action, Action::Play | Action::Preload)
@@ -605,9 +875,15 @@ fn work(
                         if let Some(source) = event.source {
                             if let Some((_, pcm)) = cache.iter().find(|(key, _)| *key == source) {
                                 Some(pcm.clone())
-                            } else if let Some(pcm) =
-                                load_while_playing(loader, source, sink, &mut mixer, shared, stop)?
-                            {
+                            } else if let Some(pcm) = load_while_playing(
+                                loader,
+                                source,
+                                sink,
+                                &mut mixer,
+                                &mut effect,
+                                shared,
+                                stop,
+                            )? {
                                 validate_pcm(&pcm)?;
                                 let pcm = Arc::new(pcm);
                                 if !matches!(source, Source::Cd(_)) && pcm.data.len() <= CACHE_BYTES
@@ -648,17 +924,28 @@ fn work(
                         }
                         if let Some(pcm) = &pcm {
                             sink.source(&event, pcm)?;
+                            if !is_music(&event) {
+                                sink.effect_write_result(&event, true)?;
+                            }
                         }
                     }
-                    mixer.apply(event, pcm)?;
-                    shared
-                        .lock()
-                        .map_err(|_| io::Error::other("audio state lock poisoned"))?
-                        .snapshot = mixer.snapshot(mixer.position.saturating_sub(queued));
+                    if event.action == Action::Play && !is_music(&event) {
+                        if let Some(pcm) = pcm {
+                            effect.start(&mut mixer, event, pcm)?;
+                        }
+                    } else {
+                        mixer.apply(event, pcm)?;
+                    }
+                    publish(
+                        shared,
+                        &mixer,
+                        &mut effect,
+                        mixer.position.saturating_sub(queued),
+                    )?;
                 }
             }
         }
-        feed(sink, &mut mixer, queued, &mut output)?;
+        feed(sink, &mut mixer, &effect, queued, &mut output)?;
     }
     Ok(())
 }
@@ -666,10 +953,11 @@ fn work(
 fn feed(
     sink: &mut dyn OutputSink,
     mixer: &mut Mixer,
+    effect: &EffectPlayback,
     queued: u64,
     output: &mut [[i16; 2]; CHUNK_FRAMES],
 ) -> io::Result<()> {
-    if mixer.has_voices() && queued < TARGET_QUEUED_FRAMES {
+    if has_physical_voices(mixer, effect) && queued < TARGET_QUEUED_FRAMES {
         let count = (TARGET_QUEUED_FRAMES - queued).min(CHUNK_FRAMES as u64) as usize;
         let before = mixer.position;
         mixer.render(&mut output[..count]);
@@ -692,6 +980,7 @@ fn load_while_playing(
     source: Source,
     sink: &mut dyn OutputSink,
     mixer: &mut Mixer,
+    effect: &mut EffectPlayback,
     shared: &Mutex<Shared>,
     stop: &AtomicBool,
 ) -> io::Result<Option<Pcm>> {
@@ -710,6 +999,7 @@ fn load_while_playing(
                     ));
                 }
                 let playhead = mixer.position.saturating_sub(queued);
+                effect.observe(playhead)?;
                 for (event, pcm) in mixer.notifications(playhead)? {
                     sink.event(&event)?;
                     if event.action == Action::Repeat
@@ -718,11 +1008,8 @@ fn load_while_playing(
                         sink.source(&event, &pcm)?;
                     }
                 }
-                shared
-                    .lock()
-                    .map_err(|_| io::Error::other("audio state lock poisoned"))?
-                    .snapshot = mixer.snapshot(playhead);
-                feed(sink, mixer, queued, &mut output)?;
+                publish(shared, mixer, effect, playhead)?;
+                feed(sink, mixer, effect, queued, &mut output)?;
             }
             thread::sleep(Duration::from_millis(1));
         }
