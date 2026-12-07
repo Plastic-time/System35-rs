@@ -525,6 +525,39 @@ mod tests {
         assert!(decode_name(b"\x81", NameEncoding::Primary).is_err());
     }
     #[test]
+    fn a_disc_with_two_spellings_of_one_file_or_two_game_tracks_is_refused() {
+        let temp = Temp::new();
+        let image = iso_fixture::image(
+            &[(b"TESTSA.ALD;1", b"one"), (b"testsa.ald;1", b"two")],
+            false,
+        );
+        fs::write(temp.0.join("DISC.img"), &image).unwrap();
+        let cue = temp.0.join("DISC.cue");
+        fs::write(&cue, "FILE DISC.img BINARY
+TRACK 1 MODE1/2048
+INDEX 1 00:00:00
+").unwrap();
+        let error = GameFiles::open(&cue).unwrap_err().to_string();
+        assert!(error.contains("duplicate game file name"), "{error}");
+
+        let image = iso_fixture::image(&[(b"TESTSA.ALD;1", b"scenario")], false);
+        fs::write(temp.0.join("DISC.img"), &image).unwrap();
+        fs::write(temp.0.join("SECOND.img"), &image).unwrap();
+        fs::write(
+            &cue,
+            "FILE DISC.img BINARY
+TRACK 1 MODE1/2048
+INDEX 1 00:00:00
+             FILE SECOND.img BINARY
+TRACK 2 MODE1/2048
+INDEX 1 00:00:00
+",
+        )
+        .unwrap();
+        let error = GameFiles::open(&cue).unwrap_err().to_string();
+        assert!(error.contains("exactly one data track"), "{error}");
+    }
+    #[test]
     fn a_broken_cue_reports_its_error_and_does_not_prevent_a_later_valid_game() {
         let temp = Temp::new();
         fs::write(temp.0.join("00-bad.cue"), b"not a cue").unwrap();
