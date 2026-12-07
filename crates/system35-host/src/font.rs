@@ -86,10 +86,13 @@ pub struct Font {
     inner: gdi::Font,
 }
 
+/// The Japanese proportional Gothic face used by the default setup.
+pub const DEFAULT_FACE: &str = "MS PGothic";
+
 impl Font {
     /// Select the Japanese proportional Gothic face used by the default setup.
     pub fn new() -> Result<Self, Error> {
-        Self::with_face("MS PGothic")
+        Self::with_face(DEFAULT_FACE)
     }
 
     /// Select an installed Japanese font without allowing face substitution.

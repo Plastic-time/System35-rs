@@ -102,7 +102,7 @@ impl Scene {
             // dword_4383A4 starts at 1; ZE 0 turns the clear off.
             erase_after_menu: true,
             fixed_menu_height: false,
-            font_face: "MS PGothic".to_owned(),
+            font_face: font::DEFAULT_FACE.to_owned(),
             font: None,
             missing_images: Vec::new(),
             unavailable_effect: None,
@@ -114,6 +114,24 @@ impl Scene {
         self.font_face = font.face().to_owned();
         self.font = Some(font);
         Ok(())
+    }
+
+    /// Select a face from the settings or the font menu; empty means the
+    /// default. Native CreateFontA silently substitutes a face that is no
+    /// longer installed, so this falls back to the default face and returns
+    /// the rejected face's error for a notice.
+    pub fn select_saved_font(&mut self, face: &str) -> Result<Option<Error>, Error> {
+        if face.is_empty() || face == font::DEFAULT_FACE {
+            self.set_font(font::DEFAULT_FACE)?;
+            return Ok(None);
+        }
+        match self.set_font(face) {
+            Ok(()) => Ok(None),
+            Err(error) => {
+                self.set_font(font::DEFAULT_FACE)?;
+                Ok(Some(error))
+            }
+        }
     }
 
     pub fn font_face(&self) -> &str {

@@ -280,10 +280,11 @@ impl PlayHost {
             .map_err(platform);
         let open = self.effect(result)?;
         if let Some(face) = self.window.take_font() {
-            let result = self
-                .scene
-                .set_font(if face.is_empty() { "MS PGothic" } else { &face });
-            self.effect(result)?;
+            let result = self.scene.select_saved_font(&face);
+            if let Some(error) = self.effect(result)? {
+                self.window
+                    .persistence_notice(&format!("font {face} is unavailable: {error}"));
+            }
         }
         Ok(open)
     }
@@ -835,11 +836,17 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         environment.load_input(file)?;
     }
     let mut scene = Scene::new()?;
-    scene.set_font(font.unwrap_or(if selected_font.is_empty() {
-        "MS PGothic"
-    } else {
-        &selected_font
-    }))?;
+    // An explicit --font must exist; a saved face may be gone on this machine.
+    match font {
+        Some(face) => scene.set_font(face)?,
+        None => {
+            if let Some(error) = scene.select_saved_font(&selected_font)? {
+                window.persistence_notice(&format!(
+                    "font {selected_font} is unavailable: {error}"
+                ));
+            }
+        }
+    }
     window.set_capture_source(scene.capture_frame()?);
     let audio_time = AudioTime {
         tick: clock.ticks(),

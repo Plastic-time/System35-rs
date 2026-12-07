@@ -629,6 +629,27 @@ fn play_uses_real_asd_files_for_full_copy_partial_and_timestamp_commands() {
 
 #[cfg(windows)]
 #[test]
+fn a_saved_font_missing_on_this_machine_falls_back_and_the_game_runs() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let fixture = game();
+    let settings = fixture.0.join("system35.settings");
+    std::fs::write(&settings, "FontName=System35 Missing Face\nWindowType=2\n").unwrap();
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("notice: font System35 Missing Face is unavailable"),
+        "{stderr}"
+    );
+    let saved = std::fs::read_to_string(&settings).unwrap();
+    assert!(saved.contains("FontName=System35 Missing Face"), "{saved}");
+    assert!(saved.contains("WindowType=2"), "{saved}");
+}
+
+#[cfg(windows)]
+#[test]
 fn unwritable_saves_return_255_report_once_and_keep_the_game_running() {
     let Some(runtime) = window_runtime() else {
         return;

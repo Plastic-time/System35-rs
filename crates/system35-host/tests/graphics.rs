@@ -459,3 +459,17 @@ fn the_wait_marker_is_transparent_msb_first_and_keeps_raw_index_255() {
     scene.wait_marker(&bitmap);
     assert_eq!(scene.surface().pixels()[63 * 640 + 43], 22);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_saved_font_that_is_not_installed_falls_back_to_the_default_face() {
+    let mut scene = Scene::new().unwrap();
+    match scene.select_saved_font("System35 Missing Face") {
+        Ok(rejected) => {
+            assert!(rejected.is_some(), "the missing face is reported");
+            assert_eq!(scene.font_face(), system35_host::font::DEFAULT_FACE);
+        }
+        Err(error) => eprintln!("SKIP: the default Japanese font is unavailable: {error}"),
+    }
+    assert!(scene.set_font("System35 Missing Face").is_err());
+}

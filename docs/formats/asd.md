@@ -145,7 +145,7 @@ changes and exit, matching native destruction-time persistence.
 | File key | Native value | Default |
 |---|---|---|
 | Version | バージョン, REG_SZ | 1.00 |
-| FontName | ﾌｫﾝﾄ名, REG_SZ | Empty: device default, mapped to MS PGothic |
+| FontName | ﾌｫﾝﾄ名, REG_SZ | Empty: device default, mapped to MS PGothic. A face no longer installed falls back to it with a notice; the saved name is kept |
 | FullScreen | ﾌﾙｽｸﾘｰﾝ, REG_DWORD | 0 |
 | AutoCursorEnable | 自動ｶｰｿﾙ移動, REG_DWORD | 1 |
 | AutoCursorCount | 自動ｶｰｿﾙｶｳﾝﾄ, REG_DWORD | 8 |
