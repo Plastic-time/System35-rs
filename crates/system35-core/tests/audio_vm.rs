@@ -693,3 +693,126 @@ fn a_deferred_menu_pump_error_keeps_the_choice_handler_location() {
         assert_eq!(error.kind, ErrorKind::HostUnavailable("audio messages"));
     }
 }
+
+#[test]
+fn sf_with_a_mode_above_one_keeps_the_music() {
+    let mut host = AudioHost::default();
+    let vm = run(b"SS\x42\x7fSF\xffZZ\0", &mut host);
+    assert_eq!(vm.audio().music, 2);
+    assert!(vm.audio().music_voice.is_some());
+    assert_ne!(host.traces.last().unwrap().action, Action::Stop);
+}
+
+#[test]
+fn sv_keeps_only_the_low_byte_of_a_volume() {
+    let mut host = AudioHost::default();
+    let vm = run(b"SV\x43\x7f\x01\xff\x7fZZ\0", &mut host);
+    assert_eq!(vm.audio().volume, [0xffff, 0xffff]);
+}
+
+#[test]
+fn a_one_sided_first_volume_set_is_not_modelled() {
+    let bytes = page(b"SV\x41\x7f\x44\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost::default();
+    let error = Vm::new(100).unwrap().step(&page, &mut host).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Unimplemented(_)));
+}
+
+#[test]
+fn sw_rejects_an_unsupported_rate() {
+    let mut host = AudioHost::default();
+    let vm = run(
+        b"!\x8a\x49\x7fSW\x8a\x7f\x42\x7f\x40\x7f\x50\x7fZZ\0",
+        &mut host,
+    );
+    assert_eq!(vm.variable(10).unwrap(), 0);
+}
+
+#[test]
+fn headless_sc_reports_minutes_seconds_and_frames_of_the_physical_track() {
+    let bytes = page(b"SS\x42\x7fSC\x8a\x7fZZ\0");
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost {
+        frames: 10_000_000,
+        ..AudioHost::default()
+    };
+    let mut vm = Vm::new(100).unwrap();
+    vm.step(&page, &mut host).unwrap();
+    host.advance(61_500);
+    vm.step(&page, &mut host).unwrap();
+    // 61.5 s is 4612 frames at 75 Hz: 1 minute, 1 second, frame 37.
+    assert_eq!(
+        (10..14)
+            .map(|at| vm.variable(at).unwrap())
+            .collect::<Vec<_>>(),
+        [2, 1, 1, 37]
+    );
+}
+
+#[test]
+fn a_busy_rewrite_keeps_the_replacement_start_time() {
+    // Each replacing SP leaves one more queued message, so the second voice's
+    // reset DONE is dispatched by a later handler, while the third voice's
+    // header is still in the queue.
+    let bytes = page(
+        b"SP\x41\x7f\x40\x7fSP\x41\x7f\x43\x7fSP\x41\x7f\x43\x7fSU\x8a\x7f\x8b\x7fSU\x8c\x7f\x8d\x7fZZ\0",
+    );
+    let page = ExecutablePage::decode(&bytes).unwrap();
+    let mut host = AudioHost {
+        frames: 1000,
+        ..AudioHost::default()
+    };
+    let mut vm = Vm::new(100).unwrap();
+    for _ in 0..3 {
+        vm.step(&page, &mut host).unwrap();
+    }
+    let started = vm.audio().effect_voice.unwrap().started_ms;
+    host.advance(50);
+    vm.step(&page, &mut host).unwrap();
+    vm.step(&page, &mut host).unwrap();
+    assert_eq!(vm.audio().effect_voice.unwrap().started_ms, started);
+    assert_eq!(vm.variable(12).unwrap(), 1);
+    assert!(
+        vm.variable(13).unwrap() >= 50,
+        "{}",
+        vm.variable(13).unwrap()
+    );
+}
+
+#[test]
+fn st_dispatches_effect_messages_while_it_waits() {
+    let mut host = AudioHost::default();
+    run(b"SP\x41\x7f\x43\x7fST\x41\x7fZZ\0", &mut host);
+    let fade = host
+        .traces
+        .iter()
+        .position(|trace| trace.action == Action::Fade)
+        .unwrap();
+    assert!(
+        host.traces[fade..]
+            .iter()
+            .any(|trace| trace.action == Action::Repeat && trace.source == Some(Source::Effect(1))),
+        "{:?}",
+        host.traces
+    );
+}
+
+#[test]
+fn the_first_effect_command_applies_the_native_cache_defaults() {
+    // 0x413D2B allocates 500 KiB and 256 slots; SQ's 0x41431D adds a 500 KiB
+    // stereo buffer. SA values set earlier are kept.
+    let mut host = AudioHost::default();
+    let vm = run(b"SM\x41\x7fZZ\0", &mut host);
+    let audio = vm.audio();
+    assert_eq!(
+        (audio.cache_kib, audio.stereo_kib, audio.cache_slots),
+        (500, 0, 256)
+    );
+    let vm = run(b"SA\0\x42\x7fSQ\x41\x7f\x41\x7f\x41\x7fZZ\0", &mut host);
+    let audio = vm.audio();
+    assert_eq!(
+        (audio.cache_kib, audio.stereo_kib, audio.cache_slots),
+        (2, 500, 256)
+    );
+}
