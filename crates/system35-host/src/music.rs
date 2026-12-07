@@ -251,32 +251,7 @@ impl MusicLibrary {
     }
 
     fn from_cue(path: &Path) -> Result<Self, Error> {
-        let file = File::open(path)?;
-        if file.metadata()?.len() > MAX_CUE_BYTES as u64 {
-            return Err(audio::Error::Limit {
-                resource: "cue bytes",
-                actual: file.metadata()?.len(),
-                maximum: MAX_CUE_BYTES as u64,
-            }
-            .into());
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_CUE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        let text = cue_text(&bytes)?;
-        let sheet = CueSheet::parse(&text).map_err(|error| match error {
-            audio::Error::Cue { reason, .. }
-                if matches!(
-                    reason,
-                    "only BINARY raw images are supported"
-                        | "unsupported track sector mode"
-                        | "unsupported cue directive"
-                ) =>
-            {
-                Error::Audio(audio::Error::Unsupported(reason))
-            }
-            error => Error::Audio(error),
-        })?;
+        let sheet = read_cue(path)?;
         let parent = path
             .parent()
             .ok_or(Error::InvalidSource("cue has no parent directory"))?
@@ -434,6 +409,36 @@ fn entries(directory: &Path) -> Result<Vec<fs::DirEntry>, Error> {
         )
     });
     Ok(entries)
+}
+
+/// Read the bounded CUE metadata shared by data and music discovery.
+pub fn read_cue(path: &Path) -> Result<CueSheet, Error> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_CUE_BYTES as u64 {
+        return Err(audio::Error::Limit {
+            resource: "cue bytes",
+            actual: file.metadata()?.len(),
+            maximum: MAX_CUE_BYTES as u64,
+        }
+        .into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CUE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let text = cue_text(&bytes)?;
+    CueSheet::parse(&text).map_err(|error| match error {
+        audio::Error::Cue { reason, .. }
+            if matches!(
+                reason,
+                "only BINARY raw images are supported"
+                    | "unsupported track sector mode"
+                    | "unsupported cue directive"
+            ) =>
+        {
+            Error::Audio(audio::Error::Unsupported(reason))
+        }
+        error => Error::Audio(error),
+    })
 }
 
 /// Cue sheets from Japanese tools are often Shift-JIS. Their directives are

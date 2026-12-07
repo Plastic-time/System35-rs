@@ -1,31 +1,27 @@
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Prefer the current game directory, then the directory beside the executable.
-/// Each may hold the game files itself or in the disc's `GAMEDATA` folder.
+/// Each may hold loose game files, `GAMEDATA`, or a CUE with the game's data track.
 pub fn data_directory(current: &Path, executable: &Path) -> crate::Result<PathBuf> {
     let beside = executable
         .parent()
         .ok_or("executable has no parent directory")?;
+    let mut error = None;
     for base in [current, beside] {
-        for path in [base.to_path_buf(), base.join("GAMEDATA")] {
-            if has_scenarios(&path) {
-                return Ok(path);
+        match crate::files::GameFiles::open(base) {
+            Ok(files) => {
+                return Ok(if files.music().is_some() {
+                    base.to_path_buf()
+                } else {
+                    files.directory().to_path_buf()
+                });
             }
+            Err(e) => error = Some(e),
         }
     }
-    Err("no scenario ALD found; put this executable in the game folder, or beside the disc's GAMEDATA folder".into())
-}
-
-/// A folder that cannot be listed is not the game folder; the search goes on.
-fn has_scenarios(path: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(path) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry.file_type().is_ok_and(|kind| kind.is_file())
-            && crate::input::is_volume(&entry.path(), b'S')
-    })
+    Err(error.unwrap_or_else(|| "no game files found".into()))
 }
 
 #[cfg(test)]
@@ -73,7 +69,7 @@ mod tests {
         let beside = directory.game("beside");
         assert_eq!(
             data_directory(&current, &beside.join("system35.exe")).unwrap(),
-            current
+            current.canonicalize().unwrap()
         );
     }
 
@@ -83,12 +79,12 @@ mod tests {
         let beside = directory.game("beside");
         assert_eq!(
             data_directory(&directory.0, &beside.join("system35.exe")).unwrap(),
-            beside
+            beside.canonicalize().unwrap()
         );
         let data = directory.game("disc/GAMEDATA");
         assert_eq!(
             data_directory(&directory.0.join("disc"), &beside.join("system35.exe")).unwrap(),
-            data
+            data.canonicalize().unwrap()
         );
     }
 
@@ -106,7 +102,7 @@ mod tests {
         let beside = directory.game("beside");
         assert_eq!(
             data_directory(&directory.0, &beside.join("system35.exe")).unwrap(),
-            beside
+            beside.canonicalize().unwrap()
         );
     }
 }

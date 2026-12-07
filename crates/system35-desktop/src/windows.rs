@@ -36,6 +36,51 @@ const CLASS_STYLE: u32 = CS_HREDRAW | CS_VREDRAW | CS_BYTEALIGNWINDOW;
 const INITIAL_SIZE: (u32, u32) = (640, 400);
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
+/// GUI builds create no console. Keep redirected handles, or attach the
+/// existing parent console when started by a terminal.
+pub fn attach_terminal() -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: these queries borrow process-owned standard handles. They do not
+    // close or replace redirected pipes supplied by the parent process.
+    unsafe {
+        for kind in [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE] {
+            let handle = GetStdHandle(kind);
+            if !handle.is_null()
+                && handle != INVALID_HANDLE_VALUE
+                && GetFileType(handle) != FILE_TYPE_UNKNOWN
+            {
+                return true;
+            }
+        }
+        // No inherited output: attach only to an existing console. Explorer
+        // has none; this API never allocates a new console window.
+        AttachConsole(ATTACH_PARENT_PROCESS) != 0
+    }
+}
+
+pub fn show_error(message: &str) -> Result<(), Error> {
+    #[cfg(not(any(test, feature = "testing")))]
+    if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_some() {
+        return Err(Error::TestDesktop);
+    }
+    prepare_thread()?;
+    let message = wide(&message.replace('\0', "\u{fffd}"));
+    // SAFETY: both strings are terminated UTF-16 buffers, alive until the
+    // modal dialog returns. The dialog has no borrowed owner window.
+    let result = unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            w!("System35-rs"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+    check(result, "MessageBoxW")
+}
+
 /// The same wrapping millisecond tick used by the runtime's clock and seed.
 pub fn ticks() -> u32 {
     // SAFETY: GetTickCount has no pointer arguments or ownership requirements.

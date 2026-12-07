@@ -1,6 +1,4 @@
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -206,7 +204,7 @@ struct PlayHost {
     clock: Clock,
     audio_time: AudioTime,
     scene: Scene,
-    images: ArchiveSet<File>,
+    images: ArchiveSet<crate::files::GameFile>,
     shown: Option<Frame>,
     failure: Option<Error>,
     break_wait: bool,
@@ -652,14 +650,6 @@ impl Host for PlayHost {
     }
 }
 
-fn load_marker(path: &Path) -> Result<[u8; 32]> {
-    let mut bytes = Vec::new();
-    File::open(path)?.take(274433).read_to_end(&mut bytes)?;
-    system35_host::runtime::wait_marker(&bytes).map_err(|_| {
-        format!("{}: expected Japanese System 3.5 runtime (SHA-256 ac99fbcd47ae1ad1f8a6d16f55e76d8ca903ecc20f6172ddb7058b3822b01811)", path.display()).into()
-    })
-}
-
 pub fn run(args: &[OsString]) -> Result<u8> {
     let (directory, args) = args.split_first().ok_or(crate::USAGE)?;
     let (mut seed, mut baseline, mut font, mut input_file, mut at, mut out, mut runtime, mut music) =
@@ -729,27 +719,18 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     }
     let output = out.map(|out| Output::create(Path::new(out))).transpose()?;
     let mut output = output;
-    let mut scenarios = input::game_set(Path::new(directory), b'S')?;
-    let images = input::game_set(Path::new(directory), b'G')?;
+    let files = crate::files::GameFiles::open(Path::new(directory))?;
+    let mut scenarios = input::game_set(&files, b'S')?;
+    let images = input::game_set(&files, b'G')?;
     let mut vm = Vm::new(limit)?;
-    let marker = if let Some(runtime) = runtime {
-        load_marker(Path::new(runtime))?
-    } else {
-        [
-            Path::new(directory).join("SYSTEM35.EXE"),
-            Path::new(directory).join("..").join("SYSTEM35.EXE"),
-        ]
-        .into_iter()
-        .find_map(|path| load_marker(&path).ok())
-        .ok_or("no matching Japanese System 3.5 runtime found; use --runtime <SYSTEM35.EXE>")?
-    };
+    let marker = files.wait_marker(runtime.map(Path::new))?;
     let window = Window::new().map_err(platform)?;
     let started = system35_desktop::ticks();
     let baseline = baseline.unwrap_or(started);
     let seed = seed.unwrap_or(baseline);
     let clock = Clock { started, baseline };
     let mut environment = TextHost::new(seed, baseline);
-    let mut audio = crate::audio::Assets::open(Path::new(directory), music.map(Path::new), trace)?;
+    let mut audio = crate::audio::Assets::open(&files, music.map(Path::new), trace)?;
     #[cfg(feature = "testing")]
     let sink: std::io::Result<Box<dyn system35_host::audio_runtime::OutputSink>> =
         crate::audio::capture::Sink::new(

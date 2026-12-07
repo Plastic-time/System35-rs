@@ -67,7 +67,7 @@ impl At {
 struct RenderHost {
     environment: TextHost,
     scene: Scene,
-    images: ArchiveSet<File>,
+    images: ArchiveSet<crate::files::GameFile>,
     failure: Option<Error>,
     title: bool,
     reached: bool,
@@ -178,7 +178,7 @@ impl Host for RenderHost {
 }
 
 pub(super) fn load_image(
-    images: &mut ArchiveSet<File>,
+    images: &mut ArchiveSet<crate::files::GameFile>,
     id: u16,
 ) -> std::result::Result<Option<image::IndexedImage>, Error> {
     let Some(link) = id.checked_sub(1) else {
@@ -297,10 +297,11 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     }
     let output = Output::create(out)?;
     let started = Instant::now();
+    let files = crate::files::GameFiles::open(Path::new(directory))?;
     let mut host = RenderHost {
         environment: TextHost::new(seed, baseline),
         scene: Scene::new()?,
-        images: input::game_set(Path::new(directory), b'G')?,
+        images: input::game_set(&files, b'G')?,
         failure: None,
         title: at == At::Title,
         reached: false,
@@ -309,14 +310,14 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     };
     host.scene.set_font(font.unwrap_or("MS PGothic"))?;
     host.environment.audio = Some(crate::audio::Assets::open(
-        Path::new(directory),
+        &files,
         music.map(Path::new),
         trace,
     )?);
     if let Some(file) = input_file {
         host.environment.load_input(file)?;
     }
-    let mut archives = input::game_set(Path::new(directory), b'S')?;
+    let mut archives = input::game_set(&files, b'S')?;
     let mut vm = Vm::new(step_limit)?;
     let (mut messages, mut menus, mut visits) = (0, 0, 0);
     let mut check_pc = true;

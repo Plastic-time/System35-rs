@@ -41,6 +41,112 @@ fn play_rejects_bad_or_repeated_options_without_opening_a_window() {
 mod support;
 
 #[cfg(windows)]
+#[path = "../../system35-core/tests/support/iso.rs"]
+mod iso_fixture;
+
+#[cfg(windows)]
+#[test]
+fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files() {
+    use std::fs;
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let control = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7fZZ\0");
+    let mut wave = b"RIFF".to_vec();
+    wave.extend(44_u32.to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend(8_u32.to_le_bytes());
+    wave.extend([0, 128, 255, 64, 1, 2, 3, 4]);
+    let payloads = [
+        fs::read(control.0.join("testSA.ALD")).unwrap(),
+        fs::read(control.0.join("testGA.ALD")).unwrap(),
+        support::fixture(1, &[(b"effect.wav", &wave)], &[(1, 1)], true),
+        fs::read(runtime).unwrap(),
+    ];
+    let names: [&[u8]; 4] = [
+        b"testSA.ALD;1",
+        b"testGA.ALD;1",
+        b"testWA.ALD;1",
+        b"SYSTEM35.EXE;1",
+    ];
+    let entries: Vec<_> = names
+        .into_iter()
+        .zip(payloads.iter().map(Vec::as_slice))
+        .collect();
+    let image = iso_fixture::image(&entries, false);
+    let blocks = image.len() / 2048;
+    let mut raw = iso_fixture::raw(&image, 0, 1);
+    raw[blocks * 2352..].fill(0x11);
+    let disc = control.0.join("disc");
+    fs::create_dir(&disc).unwrap();
+    fs::write(disc.join("DISC.img"), raw).unwrap();
+    fs::write(disc.join("DISC.cue"), format!("FILE DISC.img BINARY\nTRACK 1 MODE1/2352\nINDEX 1 00:00:00\nTRACK 2 AUDIO\nINDEX 1 {:02}:{:02}:{:02}\n", blocks / 4500, blocks / 75 % 60, blocks % 75)).unwrap();
+    let program = disc.join("System35-rs.exe");
+    fs::copy(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+        &program,
+    )
+    .unwrap();
+    let capture = control.0.join("capture");
+    assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
+    let output = Command::new(program)
+        .current_dir(&disc)
+        .env("SYSTEM35_AUDIO_CAPTURE", &capture)
+        .env("SYSTEM35_AUDIO_CAPTURE_MUSIC", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let submitted = fs::read_to_string(capture.join("submissions.tsv")).unwrap();
+    assert!(submitted.contains("Some(Effect(1))"), "{submitted}");
+    assert!(submitted.contains("Some(Cd(2))"), "{submitted}");
+    let mut pcm: Vec<_> = fs::read_dir(&capture)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "pcm")
+                && !p.file_name().unwrap().to_string_lossy().contains("mixed")
+        })
+        .map(|p| fs::read(p).unwrap())
+        .collect();
+    pcm.sort_by_key(Vec::len);
+    assert_eq!(pcm.len(), 2);
+    assert_eq!(pcm[0], [0, 128, 255, 64, 1, 2, 3, 4]);
+    assert_eq!(pcm[1].len(), 2352);
+    assert!(pcm[1].iter().all(|b| *b == 0x11));
+    assert_eq!(fs::read_dir(disc).unwrap().count(), 3);
+}
+
+#[cfg(windows)]
+#[test]
+fn gui_build_keeps_redirected_terminal_output_and_uses_the_windows_subsystem() {
+    let executable = std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into());
+    let help = Command::new(&executable).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: system35 ald list"));
+    let bytes = std::fs::read(executable).unwrap();
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[pe..pe + 4], b"PE\0\0");
+    assert_eq!(
+        u16::from_le_bytes(bytes[pe + 24 + 68..pe + 24 + 70].try_into().unwrap()),
+        2
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn only_a_testing_build_plays_under_a_test_desktop() {
     if cfg!(feature = "testing") {

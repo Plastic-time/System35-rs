@@ -1,10 +1,19 @@
-use std::ffi::OsString;
+use crate::files::{GameFile, GameFiles};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use system35_core::ald::{Archive, ArchiveSet, Error};
 
 pub fn open_set(inputs: &[OsString]) -> crate::Result<ArchiveSet<File>> {
+    open_archives(inputs, |path| Ok(File::open(path)?))
+}
+
+fn open_archives<R: Read + Seek>(
+    inputs: &[OsString],
+    mut open: impl FnMut(&OsStr) -> crate::Result<R>,
+) -> crate::Result<ArchiveSet<R>> {
     let mut archives = Vec::new();
     let mut paths = Vec::new();
     let mut first_prefix: Option<(&Path, &[u8])> = None;
@@ -41,7 +50,8 @@ pub fn open_set(inputs: &[OsString]) -> crate::Result<ArchiveSet<File>> {
             first_prefix = Some((path, prefix));
         }
         let volume = letter.to_ascii_uppercase() - b'A' + 1;
-        let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let file =
+            open(path.as_os_str()).map_err(|error| format!("{}: {error}", path.display()))?;
         let archive =
             Archive::open(file, volume).map_err(|error| format!("{}: {error}", path.display()))?;
         for diagnostic in archive.diagnostics() {
@@ -70,8 +80,8 @@ fn display_prefix(prefix: &[u8]) -> String {
         .unwrap_or_else(|_| prefix.escape_ascii().to_string())
 }
 
-pub fn game_set(directory: &Path, resource: u8) -> crate::Result<ArchiveSet<File>> {
-    optional_game_set(directory, resource)?.ok_or_else(|| {
+pub fn game_set(files: &GameFiles, resource: u8) -> crate::Result<ArchiveSet<GameFile>> {
+    optional_game_set(files, resource)?.ok_or_else(|| {
         format!(
             "no {} ALD volumes found in the data directory",
             match resource {
@@ -102,20 +112,17 @@ pub fn is_volume(path: &Path, resource: u8) -> bool {
 }
 
 pub fn optional_game_set(
-    directory: &Path,
+    files: &GameFiles,
     resource: u8,
-) -> crate::Result<Option<ArchiveSet<File>>> {
-    let mut inputs = Vec::new();
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_file() && is_volume(&path, resource) {
-            inputs.push(path.into_os_string());
-        }
-    }
+) -> crate::Result<Option<ArchiveSet<GameFile>>> {
+    let mut inputs: Vec<_> = files
+        .names()
+        .filter(|name| is_volume(Path::new(name), resource))
+        .map(OsStr::to_os_string)
+        .collect();
     if inputs.is_empty() {
         return Ok(None);
     }
     inputs.sort();
-    open_set(&inputs).map(Some)
+    open_archives(&inputs, |name| files.open_file(name)).map(Some)
 }

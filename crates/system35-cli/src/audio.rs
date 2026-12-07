@@ -1,6 +1,7 @@
 //! Silent source loading and a stable audio trace shared by the CLI hosts.
 
 use std::collections::BTreeSet;
+#[cfg(feature = "testing")]
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ pub(super) struct Assets {
 }
 
 struct Resources {
-    effects: Option<ArchiveSet<File>>,
+    effects: Option<ArchiveSet<crate::files::GameFile>>,
     music: Discovery,
     /// Tracks of the player's own music already reported as unusable.
     unusable: BTreeSet<u16>,
@@ -53,9 +54,13 @@ impl Assets {
             self.output(result);
         }
     }
-    pub fn open(game: &Path, music: Option<&Path>, trace: bool) -> crate::Result<Self> {
+    pub fn open(
+        game: &crate::files::GameFiles,
+        music: Option<&Path>,
+        trace: bool,
+    ) -> crate::Result<Self> {
         let effects = crate::input::optional_game_set(game, b'W')?;
-        let music = MusicLibrary::discover(game, music)?;
+        let music = MusicLibrary::discover(game.directory(), music.or_else(|| game.music()))?;
         for notice in &music.notices {
             eprintln!("notice: {notice}");
         }
@@ -291,6 +296,7 @@ pub(super) mod capture {
         /// A `fail-writes` file in the capture directory makes every write
         /// fail, like a device removed during play.
         fail_writes: bool,
+        capture_music: bool,
     }
 
     impl Sink {
@@ -305,6 +311,7 @@ pub(super) mod capture {
                 std::fs::create_dir_all(directory)?;
             }
             let mut sink = Self {
+                capture_music: std::env::var_os("SYSTEM35_AUDIO_CAPTURE_MUSIC").is_some(),
                 fail_writes: directory
                     .as_ref()
                     .is_some_and(|path| path.join("fail-writes").exists()),
@@ -386,7 +393,7 @@ pub(super) mod capture {
             let filename = format!("source-{:05}.pcm", self.serial);
             // Music is identified by its track and metadata; effect buffers are
             // saved before conversion for comparison with waveOutWrite.
-            if !matches!(event.source, Some(Source::Cd(_)))
+            if (!matches!(event.source, Some(Source::Cd(_))) || self.capture_music)
                 && let Some(directory) = &self.directory
             {
                 std::fs::write(directory.join(&filename), &pcm.data)?;

@@ -12,7 +12,7 @@ mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
 #[cfg(windows)]
-pub use windows::{Window, ticks};
+pub use windows::{Window, attach_terminal, show_error, ticks};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -53,6 +53,13 @@ mod unsupported {
 
     use super::Error;
     use system35_host::{Frame, Rect};
+
+    pub fn attach_terminal() -> bool {
+        true
+    }
+    pub fn show_error(_: &str) -> Result<(), Error> {
+        Err(Error::WindowsOnly)
+    }
 
     pub struct Window(PhantomData<Rc<()>>);
 

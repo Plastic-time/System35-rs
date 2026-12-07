@@ -1,4 +1,5 @@
 //! Inspect ALD archives and disassemble System 3.5 scenarios supplied by the player.
+#![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -10,6 +11,7 @@ use encoding_rs::SHIFT_JIS;
 
 mod audio;
 mod extract;
+mod files;
 mod input;
 #[cfg(feature = "desktop")]
 mod play;
@@ -53,6 +55,8 @@ enum Selection<'a> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "desktop")]
+    let terminal = system35_desktop::attach_terminal();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args == ["--help"] || args == ["ald", "--help"] || args == ["sco", "--help"] {
         println!("{USAGE}");
@@ -63,7 +67,20 @@ fn main() -> ExitCode {
         [] => (|| {
             let directory =
                 startup::data_directory(&std::env::current_dir()?, &std::env::current_exe()?)?;
-            play::run(&[directory.into_os_string()])
+            let arguments = vec![directory.into_os_string()];
+            #[cfg(feature = "testing")]
+            let arguments = {
+                let mut arguments = arguments;
+                if let Some(extra) = std::env::var_os("SYSTEM35_TEST_PLAY_OPTIONS") {
+                    let extra = extra.to_str().ok_or("test play options must be Unicode")?;
+                    if extra.len() > 16384 {
+                        return Err("test play options exceed 16 KiB".into());
+                    }
+                    arguments.extend(extra.lines().map(OsString::from));
+                }
+                arguments
+            };
+            play::run(&arguments)
         })(),
         [command, inputs @ ..] if command == "run" => runner::run(inputs),
         [command, inputs @ ..] if command == "render" => render::run(inputs),
@@ -88,6 +105,10 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("{USAGE}");
+            #[cfg(feature = "desktop")]
+            if !terminal {
+                let _ = system35_desktop::show_error(USAGE);
+            }
             return ExitCode::from(2);
         }
     };
@@ -101,7 +122,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("system35: {error}");
+            let message = format!("system35: {error}");
+            eprintln!("{message}");
+            #[cfg(feature = "desktop")]
+            if !terminal {
+                let _ = system35_desktop::show_error(&message);
+            }
             ExitCode::FAILURE
         }
     }

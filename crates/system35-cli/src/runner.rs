@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
 
@@ -264,11 +264,12 @@ pub fn run(args: &[OsString]) -> Result<u8> {
             _ => return Err(format!("unknown run option {}", option.to_string_lossy()).into()),
         }
     }
-    let mut archives = crate::input::game_set(Path::new(directory), b'S')?;
+    let files = crate::files::GameFiles::open(Path::new(directory))?;
+    let mut archives = crate::input::game_set(&files, b'S')?;
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
     host.audio = Some(crate::audio::Assets::open(
-        Path::new(directory),
+        &files,
         music.map(Path::new),
         trace,
     )?);
@@ -304,7 +305,7 @@ struct RunOptions {
 }
 
 fn execute(
-    archives: &mut ArchiveSet<File>,
+    archives: &mut ArchiveSet<crate::files::GameFile>,
     vm: &mut Vm,
     host: &mut TextHost,
     out: &mut impl Write,
