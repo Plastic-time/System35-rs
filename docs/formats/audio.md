@@ -59,7 +59,7 @@ ignored unless a write is explicitly listed below.
 | `SQ E E E` | `0x414D0B`, `0x41431D`, `0x4141AC` | Interleave two effects, then play with the third argument's repeat count. Short sides use unsigned silence 0x80. |
 | `SM E` | `0x414DCB` | Preload an effect without playing it. |
 | `ST E` | `0x414C7D`, `0x41460A` | With an active effect, wait through a fade lasting 100*E milliseconds, then stop it. Zero stops immediately. With no active effect, return immediately. |
-| `SU R R` | `0x414CA8` | Write effect-active first, then the low word of elapsed milliseconds since its device opened, including repeats. The second write wins if the references alias. |
+| `SU R R` | `0x414CA8` | Write effect-active first, then the low word of the device's consumed playback milliseconds, including accepted repeats. The second write wins if the references alias. |
 | `SV E (E or R)` | `0x414D5A` | Bit 2 selects query R rather than set E. Bits 0/1 select left/right. Set uses the value's low byte times 257. Query both returns right8 + floor(left8/2). |
 | `SO R` | `0x414E5F` | Write six contiguous capability words. The original clears all six, then fills channels and two volume-support bits. |
 | `SW R E E E` | `0x414E98`, `0x414944` | Query channels 1/2, rates 11/22/44 meaning 11025/22050/44100, and widths 8/16. Invalid combinations write 0. Native device results 0/32/other map to 2/1/99. |
@@ -80,20 +80,40 @@ restarts while positive. Exhaustion clears current music and restores -1.
 WOM_DONE `0x3BD` reaches `0x413F7D`, which repeats the same effect buffer
 or resets, unprepares and closes it after the final play.
 
-**Observed:** before opening a replacement effect, `0x413FF2` has a
+**Observed:** the effect callback uses the current global handle and
+header. It does not reject a DONE posted for an earlier voice. Resetting
+a pending buffer posts DONE; closing the device posts CLOSE. A queued
+old DONE can therefore close a newly started single-play effect. A
+naturally returned buffer is not returned a second time by reset.
+These are separate physical-return and message-dispatch transitions.
+[Reset documentation](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutreset)
+describes the return of pending buffers.
+
+**Observed:** before opening a replacement effect, `0x413FF2` resets and
+closes the old device, then loads the replacement. After a successful load it has a
 3000-ms deadline while ready is zero and the application guard is set.
-It dispatches only WOM_OPEN `0x3BC` during this wait. Ready's executable
-initial value is **one**. Open queues a notification; after write the
-engine clears ready, and the next effect can consume the preceding open
-notification. The deadline is not a mandatory three-second delay.
-The software host has one persistent output device and acknowledges its
-own source queue instead of reproducing this per-open message exchange.
+It dispatches only WOM_CLOSE `0x3BC` during this wait. Ready's executable
+initial value is **one**. The ordinary FIFO also contains WOM_OPEN
+`0x3BB`, which does not set ready. After write the engine clears ready;
+a subsequent close can set it again. The deadline is not a mandatory
+three-second delay. The software host retains these three logical
+messages over its persistent output device.
+[Window-message documentation](https://learn.microsoft.com/en-us/windows/win32/multimedia/using-window-messages-to-manage-waveform-audio-playback)
+distinguishes OPEN, CLOSE and DONE.
+
+**Derived:** a completed ordinary command dispatches at most one message
+in its epilogue, including the inline `H`/`X` text handlers. Literal text
+and the extra VM message-flush event do not. Y3, input polls, menu input and active ST
+waits have their own dispatch boundaries. The 333-ms key-repeat busy
+wait and menu cursor motion do not dispatch. Timed reveal/effect loops
+dispatch only through their enabled input-break checks.
 
 **Derived:** `ST` preserves the stored gain. While elapsed e is below
 T=100*E, its output left is `low16(low32((T-e)*stored_right)/T)` and output
 right uses stored_left. The DWORD product wraps before division. At the
 deadline it restores the stored volume, then closes the voice. Completion
 during the fade does not shorten its wait.
+Accepted repeated writes retain the same fade deadline and initial gain.
 
 ## CD driver and missing media
 
@@ -159,7 +179,8 @@ sums with saturation. CDDA itself needs no rate conversion. Equality with
 a particular Windows driver's resampler or endpoint mixer is unmeasured.
 
 The source callback exposes each effect buffer before conversion or
-mixing, including repeated writes. Capture sinks can compare these exact
+mixing, including attempted repeated writes. An acceptance callback
+distinguishes accepted buffers from busy-header rejection. Capture sinks can compare these exact
 bytes with the original waveOutWrite buffers. A separate sink method
 receives the combined stereo output. Neither `run` nor `render` opens a
 device. Builds with the `testing` feature reject real output and use
@@ -172,6 +193,9 @@ source availability. Headless instruction time and Y3 waits retain the
 VM's deterministic virtual clock. Live output uses its independent
 consumption clock. Runtime notifications are not dispatched twice when
 the VM subsequently observes a repeat or end.
+An effect's physical EOF freezes its consumed position and queues DONE.
+Logical active and repetition change only when that message is dispatched.
+Effect Repeat/End trace time is the dispatch time, not the return time.
 
 ## Bounds and remaining differences
 
@@ -184,14 +208,18 @@ Before invoking a compressed-format probe, the host validates metadata
 against real file, block, tag and packet extents. Metadata is bounded to
 16 MiB and 4096 entries per source. An MP3 duration estimate without an
 explicit frame-count header is replaced by a packet scan; it is not used
-to trim or reject decoded audio. Headless notification bursts above
-65,536 events in one clock advance fail with a typed bounds error.
+to trim or reject decoded audio. Effect message queues are bounded to
+65,536 entries. Headless waits or music clock advances requiring more
+than 65,536 dispatches fail with a typed bounds error.
 
 The original's first single-channel `SV` set can read an uninitialized
 stack word; the VM returns an unimplemented-command error for that case.
 An inactive failed `SU` position read is also native uninitialized data;
 the virtual host reports zero. Missing effect sources are unavailable
 rather than reproducing a stale native active flag after load failure.
+A repeated write against an in-queue effect header is rejected by the
+software device without retry or restart. The already-decremented repeat
+count is retained; a real driver's result for this case is unmeasured.
 `SQ` currently requires two mono 8-bit sources at one rate. The original
 interleaves other inputs as bytes and has a mono fallback if its malformed
 stereo format is rejected by the driver. That device-dependent fallback
