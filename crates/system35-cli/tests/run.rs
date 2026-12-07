@@ -52,15 +52,26 @@ impl Drop for Fixture {
 }
 
 fn run(path: &Path, args: &[&str]) -> Output {
-    Command::new(
+    // Keep large audio/instruction traces out of anonymous pipes on Windows.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let stderr = std::env::temp_dir().join(format!(
+        "system35-run-stderr-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut output = Command::new(
         std::env::var_os("SYSTEM35_RUN_TEST_EXE")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
     )
     .arg("run")
     .arg(path)
     .args(args)
+    .stderr(fs::File::create_new(&stderr).unwrap())
     .output()
-    .unwrap()
+    .unwrap();
+    output.stderr = fs::read(&stderr).unwrap();
+    fs::remove_file(stderr).unwrap();
+    output
 }
 
 #[test]
