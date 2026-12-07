@@ -5,26 +5,40 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M5 saves, menus and settings are done. Next: M6, a full playthrough.
-Windows `play` opens a
-resizable window with mouse input, timed palette fades, reveals and waits.
-It plays the game's WAV effects and the CD music from the player's own disc
-image or ripped tracks, found automatically, with no mounted drive or other
-program. Put `System35-rs.exe` beside the official download's `DISC.cue`
-and `DISC.img` and double-click it: game files are read directly from the
-image, with no console window. Existing `GAMEDATA` layouts also work; see
-[starting without arguments](docs/cli.md).
-The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
-scenarios in the terminal. Both Japanese sets reach the first menu and one
-subsequent turn. `render` writes indexed PNG frames with native GDI text.
-Twelve stable opening/menu/map frames match the original pixel for pixel.
-The native menu bar, dialogs and settings are available. Saves use the
-original ASD format. Loose games save beside their ALDs; disc games use
-`savedata` beside the CUE. Settings use a text file there, without registry
-access. Without a console, notices go to `system35.log` in the same place.
-See [saves and settings](docs/formats/asd.md).
-A complete playthrough remains incomplete.
-See [Milestones](#milestones).
+**Status:** not finished. Milestones M0 to M5 are done. M6, a complete
+playthrough, has not started. See [Milestones](#milestones).
+
+### What works
+
+- On Windows, put `System35-rs.exe` beside the official download's
+  `DISC.cue` and `DISC.img` and double-click it. Game files are read directly
+  from the image. No console window, mounted drive or other program is needed.
+  Existing `GAMEDATA` layouts also work; see
+  [starting without arguments](docs/cli.md).
+- A resizable window with mouse input, timed palette fades, reveals and waits.
+- WAV effects, and CD music from the player's own disc image or ripped tracks.
+- The original menu bar, dialogs and settings.
+- Saves in the original ASD format, which can be copied to and from the
+  original game. Disc games save in `savedata` beside the CUE; loose games
+  save beside their ALDs. Settings are a text file there; the registry is not
+  used. Without a console, notices go to `system35.log` in the same place.
+  See [saves and settings](docs/formats/asd.md).
+- The CLI lists and extracts ALD sets, disassembles SCO pages, runs scenarios
+  in the terminal and renders indexed PNG frames with native GDI text.
+
+### What has been checked
+
+- Both Japanese scenario sets reach the first menu and one later turn.
+- Twelve stable opening, menu and map frames match the original pixel for
+  pixel.
+
+### Not done yet
+
+- A complete playthrough. Later scenes, endings and CG have not been compared
+  with the original.
+- Only 鬼畜王ランス (Japanese) has been tested.
+- The window and sound host is Windows only. Other systems build the
+  headless tools.
 
 System35-rs contains engine code only. It ships no game data. To play, point it
 at a copy of the game you own.
