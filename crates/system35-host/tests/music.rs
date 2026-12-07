@@ -69,10 +69,10 @@ fn disc(directory: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
-fn automatic_search_finds_the_distribution_disc_without_crossing_its_boundary() {
+fn automatic_search_finds_the_disc_beside_an_extracted_game() {
     let temp = Temp::new();
-    let game = temp.directory("free-distribution-20210123/data-track/GAMEDATA");
-    let image = temp.directory("free-distribution-20210123/extracted-archive/Example");
+    let game = temp.directory("release/extracted/GAMEDATA");
+    let image = temp.directory("release/archive/Example");
     let cue = disc(&image, "DISC");
     let discovery = MusicLibrary::discover(&game, None).unwrap();
     let library = discovery.library.unwrap();
@@ -90,17 +90,16 @@ fn automatic_search_finds_the_distribution_disc_without_crossing_its_boundary() 
         library.decode_track(4),
         Err(Error::Audio(audio::Error::MissingTrack(4)))
     ));
-    let root = game.parent().unwrap().parent().unwrap();
-    assert!(discovery.searched.iter().all(|path| path.starts_with(root)));
+    assert!(discovery.notices.is_empty(), "{:?}", discovery.notices);
     assert_eq!(discovery.searched[0], game.canonicalize().unwrap());
 }
 
 #[test]
 fn a_valid_disc_takes_priority_over_conflicting_ripped_track_files() {
     let temp = Temp::new();
-    let game = temp.directory("free-distribution-example/game");
+    let game = temp.directory("example/game");
     let cue = disc(&game, "DISC");
-    let bgm = temp.directory("free-distribution-example/game/bgm");
+    let bgm = temp.directory("example/game/bgm");
     fs::write(bgm.join("Track02.wav"), wav()).unwrap();
     fs::write(bgm.join("Track02.mp3"), fixtures::MP3).unwrap();
     let library = MusicLibrary::discover(&game, None)
@@ -123,6 +122,10 @@ fn ripped_track_names_use_only_the_final_decimal_run_without_adding_one() {
         "Track100.wav",
         "Track05-copy.wav",
         "Track06x.wav",
+        "07 - Opening.wav",
+        "kichiku_08_v2.wav",
+        "theme_v9.wav",
+        "2024 best.wav",
     ] {
         fs::write(bgm.join(name), wav()).unwrap();
     }
@@ -130,7 +133,7 @@ fn ripped_track_names_use_only_the_final_decimal_run_without_adding_one() {
         .unwrap()
         .library
         .unwrap();
-    assert_eq!(library.tracks(), [2, 3, 4]);
+    assert_eq!(library.tracks(), [2, 3, 4, 7, 8]);
     assert_eq!(library.decode_track(2).unwrap().data, [0, 127, 128, 255]);
     assert!(library.track_metadata(5).is_err());
     // Metadata is cached: later SS calls do not scan or decode the source.
@@ -142,8 +145,8 @@ fn ripped_track_names_use_only_the_final_decimal_run_without_adding_one() {
 #[test]
 fn cue_sources_take_priority_over_numbered_rips() {
     let temp = Temp::new();
-    let game = temp.directory("free-distribution/game");
-    let bgm = temp.directory("free-distribution/bgm");
+    let game = temp.directory("release/game");
+    let bgm = temp.directory("release/bgm");
     fs::write(bgm.join("Track02.wav"), wav()).unwrap();
     disc(&game, "DISC");
     let library = MusicLibrary::discover(&game, None)
@@ -154,14 +157,24 @@ fn cue_sources_take_priority_over_numbered_rips() {
 }
 
 #[test]
-fn conflicting_cues_or_duplicate_physical_tracks_require_an_explicit_source() {
+fn several_sources_use_the_nearest_and_report_the_others() {
     let temp = Temp::new();
     let first = temp.directory("first");
     let second = temp.directory("second");
     let cue1 = disc(&first, "DISC");
     let cue2 = disc(&second, "DISC");
-    assert!(
-        matches!(MusicLibrary::discover(&temp.0, Some(&temp.0)), Err(Error::Ambiguous(paths)) if paths.len() == 2)
+    let discovery = MusicLibrary::discover(&temp.0, Some(&temp.0)).unwrap();
+    assert_eq!(
+        discovery.library.unwrap().path(),
+        cue1.canonicalize().unwrap()
+    );
+    assert_eq!(discovery.notices.len(), 1, "{:?}", discovery.notices);
+    assert!(discovery.notices[0].contains("several music sources"));
+    // The game's own folder is nearer than a sibling, whatever the names.
+    let discovery = MusicLibrary::discover(&second, None).unwrap();
+    assert_eq!(
+        discovery.library.unwrap().path(),
+        cue2.canonicalize().unwrap()
     );
     assert_eq!(
         MusicLibrary::discover(&temp.0, Some(&cue2))
@@ -171,40 +184,87 @@ fn conflicting_cues_or_duplicate_physical_tracks_require_an_explicit_source() {
             .path(),
         cue2.canonicalize().unwrap()
     );
-    fs::remove_file(cue1).unwrap();
-    fs::remove_file(cue2).unwrap();
-    fs::write(first.join("Track02.wav"), wav()).unwrap();
-    fs::write(first.join("other_2.mp3"), fixtures::MP3).unwrap();
-    assert!(
-        matches!(MusicLibrary::discover(&first, Some(&first)), Err(Error::Ambiguous(paths)) if paths.len() == 2)
-    );
+}
+
+#[test]
+fn one_track_in_several_formats_uses_the_lossless_file() {
+    let temp = Temp::new();
+    let bgm = temp.directory("bgm");
+    // Another edition ships every track as both MP3 and WAV.
+    fs::write(bgm.join("kichiku_02.mp3"), fixtures::MP3).unwrap();
+    fs::write(bgm.join("kichiku_02.wav"), wav()).unwrap();
+    fs::write(bgm.join("kichiku_03.mp3"), fixtures::MP3).unwrap();
+    let discovery = MusicLibrary::discover(&bgm, Some(&bgm)).unwrap();
+    assert!(discovery.notices.is_empty(), "{:?}", discovery.notices);
+    let library = discovery.library.unwrap();
+    assert_eq!(library.tracks(), [2, 3]);
+    assert_eq!(library.decode_track(2).unwrap().data, [0, 127, 128, 255]);
+    // Two files of one format are reported; the first in name order is used.
+    fs::write(bgm.join("other_2.wav"), wav()).unwrap();
+    let discovery = MusicLibrary::discover(&bgm, Some(&bgm)).unwrap();
+    assert_eq!(discovery.notices.len(), 1, "{:?}", discovery.notices);
+    assert!(discovery.notices[0].contains("kichiku_02.wav"));
+    assert_eq!(discovery.library.unwrap().tracks(), [2, 3]);
 }
 
 #[test]
 fn multiple_ripped_directories_are_not_merged_into_a_disc() {
     let temp = Temp::new();
-    for directory in ["one", "two"] {
+    for (directory, track) in [("one", 2), ("two", 3)] {
         let path = temp.directory(directory);
-        fs::write(path.join("Track02.wav"), wav()).unwrap();
+        fs::write(path.join(format!("Track0{track}.wav")), wav()).unwrap();
     }
+    let discovery = MusicLibrary::discover(&temp.0, Some(&temp.0)).unwrap();
+    assert_eq!(discovery.library.unwrap().tracks(), [2]);
+    assert_eq!(discovery.notices.len(), 1, "{:?}", discovery.notices);
+}
+
+#[test]
+fn unreadable_cues_are_reported_and_skipped() {
+    let temp = Temp::new();
+    let game = temp.directory("game");
+    // A Shift-JIS title with an ASCII image name is still a usable sheet.
+    let mut sheet = b"TITLE \"\x8b\x53\x92\x7b\"\r\n".to_vec();
+    sheet.extend(b"FILE \"DISC.bin\" BINARY\r\nTRACK 1 MODE1/2352\r\nINDEX 1 00:00:00\r\nTRACK 2 AUDIO\r\nINDEX 1 00:00:01\r\n");
+    fs::write(game.join("DISC.bin"), vec![0; 2 * 2352]).unwrap();
+    fs::write(game.join("DISC.cue"), &sheet).unwrap();
+    let other = temp.directory("other");
+    fs::write(
+        other.join("broken.cue"),
+        "FILE x.bin BINARY\nTRACK 2 AUDIO\n",
+    )
+    .unwrap();
+    fs::write(other.join("x.bin"), vec![0; 2352]).unwrap();
+    let discovery = MusicLibrary::discover(&game, None).unwrap();
+    assert_eq!(discovery.library.unwrap().tracks(), [2]);
     assert!(
-        matches!(MusicLibrary::discover(&temp.0, Some(&temp.0)), Err(Error::Ambiguous(paths)) if paths.len() == 2)
+        discovery
+            .notices
+            .iter()
+            .any(|notice| notice.contains("broken.cue")),
+        "{:?}",
+        discovery.notices
     );
+    // A non-UTF-8 image name cannot be resolved and is not guessed.
+    let sheet = b"FILE \"\x8b\x53.bin\" BINARY\r\nTRACK 2 AUDIO\r\nINDEX 1 00:00:00\r\n";
+    fs::write(game.join("DISC.cue"), sheet).unwrap();
+    let discovery = MusicLibrary::discover(&game, Some(&game)).unwrap();
+    assert!(discovery.library.is_none());
 }
 
 #[test]
 fn absent_music_returns_a_stable_list_of_searched_directories() {
     let temp = Temp::new();
-    let game = temp.directory("free-distribution/game");
-    temp.directory("free-distribution/z");
-    temp.directory("free-distribution/a");
+    let game = temp.directory("release/game");
+    temp.directory("release/z");
+    temp.directory("release/a");
     let first = MusicLibrary::discover(&game, None).unwrap();
     let second = MusicLibrary::discover(&game, None).unwrap();
     assert!(first.library.is_none());
     assert_eq!(first.searched, second.searched);
     let root = game.parent().unwrap();
     assert_eq!(
-        first.searched,
+        first.searched[..4],
         [
             game.clone(),
             root.to_owned(),
@@ -217,22 +277,24 @@ fn absent_music_returns_a_stable_list_of_searched_directories() {
 #[test]
 fn discovery_has_a_depth_and_directory_budget() {
     let temp = Temp::new();
-    let root = temp.directory("free-distribution");
-    let deep = temp.directory("free-distribution/a/b/c");
+    let root = temp.directory("release");
+    let deep = temp.directory("release/a/b/c");
     disc(&deep, "hidden");
     assert!(
-        MusicLibrary::discover(&root, None)
+        MusicLibrary::discover(&root, Some(&root))
             .unwrap()
             .library
             .is_none()
     );
+    fs::write(root.join("Track02.wav"), wav()).unwrap();
     for index in 0..129 {
         fs::create_dir(root.join(format!("dir-{index:03}"))).unwrap();
     }
-    assert!(matches!(
-        MusicLibrary::discover(&root, None),
-        Err(Error::SearchLimit(_))
-    ));
+    // The budget stops the search but keeps what was already found.
+    let discovery = MusicLibrary::discover(&root, Some(&root)).unwrap();
+    assert_eq!(discovery.searched.len(), 128);
+    assert_eq!(discovery.library.unwrap().tracks(), [2]);
+    assert!(discovery.notices[0].contains("stopped after 128"));
 }
 
 #[test]
@@ -264,7 +326,11 @@ fn cue_image_paths_cannot_escape_the_cue_directory() {
         "FILE ../outside.bin BINARY\nTRACK 2 AUDIO\nINDEX 1 00:00:00\n",
     )
     .unwrap();
-    assert!(MusicLibrary::discover(&game, Some(&game)).is_err());
+    fs::write(temp.0.join("outside.bin"), vec![0; 2352]).unwrap();
+    let discovery = MusicLibrary::discover(&game, Some(&game)).unwrap();
+    assert!(discovery.library.is_none());
+    assert_eq!(discovery.notices.len(), 1, "{:?}", discovery.notices);
+    assert!(MusicLibrary::discover(&game, Some(&game.join("DISC.cue"))).is_err());
 }
 
 #[test]
