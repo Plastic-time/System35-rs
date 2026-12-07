@@ -170,25 +170,38 @@ unusable music never stops the game: effects stay available and a notice
 names what was skipped. See [audio sources and commands](formats/audio.md)
 for search order, numbering and limits.
 
-With no arguments, the executable starts `play` from the current directory
-or its own directory, or from a `GAMEDATA` folder in either. The game files
-are the disc's `GAMEDATA` folder (scenario, graphics and sound ALD volumes
-and `SYSTEM35.EXE`). With a disc image, copy that folder beside the `.cue`
-file and put `System35-rs.exe` there too:
+With no arguments, the executable searches the current folder, then the
+folder beside the executable. Each may hold the game files directly, a
+`GAMEDATA` folder, or a CUE whose data track holds the game. A complete
+loose layout takes priority; a partial patch folder can override a disc.
+
+For the official disc-image layout, put `System35-rs.exe` beside the CUE
+and image, then double-click it:
 
 ```text
 Game/
   DISC.cue
   DISC.img
-  GAMEDATA/
   System35-rs.exe
 ```
 
-Double-clicking `System35-rs.exe` then finds the game in `GAMEDATA` and the
-music in `DISC.cue`. Use the name `System35-rs.exe` beside the original
-files: the original `SYSTEM35.EXE` supplies the wait-marker resource and
-remains a separate file. The engine does not yet read game files from the
-image's data track, so that folder must be copied once.
+The engine reads game files and the original wait-marker resource directly
+from the image, and uses the same CUE for music. No files need to be copied
+out, and no drive needs to be mounted. The existing loose `GAMEDATA` layout
+still works. `run`, `render` and `play` also accept a CUE path in place of
+the game-data directory.
+
+An official update file in `GAMEDATA` beside the CUE overrides the disc's
+file. A matching file beside the CUE is the next priority. Modification
+times do not decide which file wins. Complete names are matched, including
+the documented legacy-extractor spelling; unrelated prefixes are not
+merged. See [disc names, limits and overrides](formats/iso9660.md).
+
+The Windows desktop executable creates no console window when started
+from Explorer. It attaches to an existing parent terminal, and preserves
+redirected output. Errors without a terminal appear in a message box with
+the same diagnostic text. Use the name `System35-rs.exe` beside original
+loose files to keep their `SYSTEM35.EXE` separate.
 
 The desktop dependency is optional. A headless CLI build uses
 `cargo build -p system35-cli --no-default-features`; it has no dependency

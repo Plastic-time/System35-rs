@@ -11,6 +11,7 @@ version does not establish that an executable is unaltered. Record the SCO
 header separately; the current Japanese disc and update use `S350`.
 
 - [ALD archives](ald.md): volume and link tables, metadata and extraction.
+- [Disc data files](iso9660.md): raw/cooked ISO 9660, names and loose overrides.
 - [SCO scenarios](sco.md): `S350` headers, native command signatures, CALI,
   messages, targets, data boundaries and byte-identical re-encoding.
 - [S350 execution](vm.md): VM design, startup control flow, host effects and

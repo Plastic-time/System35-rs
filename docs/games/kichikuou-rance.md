@@ -262,6 +262,28 @@ This is a deterministic VM clock fingerprint, not an endpoint recording
 or a claim that independent real-time runs have equal timestamps.
 See [audio sources, commands and output](../formats/audio.md).
 
+## Disc startup
+
+The MODE1/2352 data-track reader exposes the nine `GAMEDATA` files without
+extracting them. Every file matches the loose control by size, bytes and
+SHA-256. The primary tree stores Shift-JIS names; the preferred Joliet tree
+stores UCS-2 names. See [disc data files](../formats/iso9660.md).
+
+For each Japanese set, replaying the same recorded clock and input through
+the first turn produces identical results from the disc and loose sources:
+4,455 raw frame records, the audio trace, VM dispatch and completion records,
+and effect and music PCM. The disc set executes 58,751 VM events; the update
+set executes 58,811. This compares file sources under the same host services,
+separately from the original-window comparisons above.
+
+Zero-argument Windows starts from both layouts reach the map. The disc
+layout needs only the CUE, image and engine executable; the updated layout
+adds the official scenario replacement. Each live capture submits the same
+nine effect buffers as the original: 615,684 bytes, concatenation SHA-256
+`b3cf5f57074221eb6ba9ce550ae2e7f492dd9f746597099765fad8e1e5481775`.
+Independent live launches do not promise equal wall-clock timestamps or
+queued mixed PCM.
+
 ## Not tested
 
 - Scenario paths beyond the two documented menus; executing the changed

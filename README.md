@@ -9,8 +9,10 @@ with 鬼畜王ランス (Kichikuou Rance, 1996).
 resizable window with mouse input, timed palette fades, reveals and waits.
 It plays the game's WAV effects and the CD music from the player's own disc
 image or ripped tracks, found automatically, with no mounted drive or other
-program. Double-clicking the executable beside the game's files starts the
-game; see [starting without arguments](docs/cli.md).
+program. Put `System35-rs.exe` beside the official download's `DISC.cue`
+and `DISC.img` and double-click it: game files are read directly from the
+image, with no console window. Existing `GAMEDATA` layouts also work; see
+[starting without arguments](docs/cli.md).
 The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
 scenarios in the terminal. Both Japanese sets reach the first menu and one
 subsequent turn. `render` writes indexed PNG frames with native GDI text.
