@@ -403,10 +403,9 @@ impl Scene {
                 return Ok(GraphicResult::Stub);
             }
             // These affect timing, diagnostics or input rather than settled pixels.
-            (
-                b"ZL" | b"ZH" | b"ZW" | b"ZD\0" | b"ZD\x01" | b"ZG" | b"MT" | b"MV" | b"SS" | b"SP",
-                _,
-            ) => return Ok(GraphicResult::Stub),
+            (b"ZL" | b"ZH" | b"ZW" | b"ZD\0" | b"ZD\x01" | b"ZG" | b"MT", _) => {
+                return Ok(GraphicResult::Stub);
+            }
             _ => return Err(Error::Unsupported("command or argument shape")),
         }
         Ok(GraphicResult::Done)
