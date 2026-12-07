@@ -386,6 +386,9 @@ impl Vm {
         }
     }
 
+    /// LP and QP follow the native 0x41A65B and 0x4241ED seeks. They read
+    /// only the header fields and the bytes they transfer. A short file
+    /// transfers the bytes still present; nothing else is validated.
     fn transfer(
         &mut self,
         bytes: &mut Vec<u8>,
@@ -393,7 +396,6 @@ impl Vm {
         count: u16,
         write: bool,
     ) -> Result<bool, ErrorKind> {
-        let saved = asd::Save::read(bytes).map_err(ErrorKind::Save)?;
         let index = usize::from(variable);
         let alias = *self
             .memory
@@ -401,11 +403,7 @@ impl Vm {
             .get(index)
             .ok_or(ErrorKind::Bounds("save variable"))?;
         let (file_at, memory_at, length, words) = if let Some(alias) = alias {
-            let array = saved
-                .arrays
-                .iter()
-                .find(|a| usize::from(a.slot) == usize::from(alias.array));
-            let Some(array) = array else {
+            let Some(data) = array_data(bytes, alias.array) else {
                 return Ok(false);
             };
             let offset = usize::from(
@@ -415,11 +413,11 @@ impl Vm {
                     .get(usize::from(alias.base))
                     .ok_or(ErrorKind::Bounds("save array base"))?,
             ) + usize::from(alias.offset);
-            if offset + usize::from(count) > array.bytes.len() {
-                return Err(ErrorKind::Bounds("save word span"));
-            }
+            let Some(file_at) = data.checked_add(offset) else {
+                return Ok(false);
+            };
             (
-                array.offset + offset,
+                file_at,
                 offset * 2,
                 usize::from(count),
                 self.memory
@@ -428,33 +426,51 @@ impl Vm {
                     .ok_or(ErrorKind::Bounds("save array"))?,
             )
         } else {
+            let Some(file_at) = dword(bytes, 144).and_then(|b| b.checked_add(16 + index * 2))
+            else {
+                return Ok(false);
+            };
             (
-                saved.variable_offset + index * 2,
+                file_at,
                 index * 2,
                 usize::from(count) * 2,
                 &mut self.memory.values,
             )
         };
         if memory_at + length > words.len() * 2
-            || file_at + length > bytes.len()
             || (alias.is_none() && index + usize::from(count) > asd::VARIABLES)
         {
             return Err(ErrorKind::Bounds("save word span"));
         }
-        for i in 0..length {
-            let at = memory_at + i;
-            let shift = (at % 2) * 8;
-            if write {
-                bytes[file_at + i] = (words[at / 2] >> shift) as u8;
-            } else {
+        if !write {
+            let present = bytes.len().saturating_sub(file_at).min(length);
+            for i in 0..present {
+                let at = memory_at + i;
+                let shift = (at % 2) * 8;
                 words[at / 2] =
                     (words[at / 2] & !(255 << shift)) | (u16::from(bytes[file_at + i]) << shift);
             }
+            return Ok(false);
         }
-        if write && length == 0 {
+        let end = file_at.saturating_add(length);
+        if end > asd::MAX_BYTES {
+            return Err(ErrorKind::Bounds("save word span"));
+        }
+        if end > bytes.len() {
+            // A write after a seek past the end extends the file.
+            bytes
+                .try_reserve_exact(end - bytes.len())
+                .map_err(|_| ErrorKind::Allocation("save file"))?;
+            bytes.resize(end, 0);
+        }
+        for i in 0..length {
+            let at = memory_at + i;
+            bytes[file_at + i] = (words[at / 2] >> ((at % 2) * 8)) as u8;
+        }
+        if length == 0 {
             bytes.truncate(file_at);
         }
-        Ok(write)
+        Ok(true)
     }
 
     pub(super) fn save_graphics_command(&mut self, opcode: Opcode, values: &[u16]) {
@@ -483,6 +499,26 @@ impl Vm {
             _ => {}
         }
     }
+}
+
+fn dword(bytes: &[u8], at: usize) -> Option<usize> {
+    let value = bytes.get(at..at.checked_add(4)?)?;
+    usize::try_from(u32::from_le_bytes(value.try_into().ok()?)).ok()
+}
+
+/// Native 0x4240AE: the array block offset is at 160 and its entry count at
+/// block + 4. Entries of slot, count, data offset and a reserved dword
+/// follow at block + 16.
+fn array_data(bytes: &[u8], slot: u16) -> Option<usize> {
+    let block = dword(bytes, 160)?;
+    let count = dword(bytes, block.checked_add(4)?)?;
+    for i in 0..count {
+        let entry = block.checked_add(16)?.checked_add(i.checked_mul(16)?)?;
+        if dword(bytes, entry)? == usize::from(slot) {
+            return dword(bytes, entry.checked_add(8)?);
+        }
+    }
+    None
 }
 
 fn slot_from_operand(vm: &Vm, operands: &[Operand<'_>], index: usize) -> Result<u16, ErrorKind> {
@@ -573,7 +609,7 @@ mod tests {
             &[0x22, 0xee, 0x44, 0x33]
         );
         for write in [false, true] {
-            assert!(vm.transfer(&mut bytes, 2, 8, write).is_err());
+            assert!(vm.transfer(&mut bytes, 2, 11, write).is_err());
         }
     }
 

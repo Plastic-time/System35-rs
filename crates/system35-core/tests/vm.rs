@@ -949,6 +949,21 @@ fn partial_save_writes_do_not_create_a_missing_slot() {
 }
 
 #[test]
+fn partial_reads_after_a_zero_length_truncation_use_the_bytes_still_present() {
+    // v10 = 7; QD 1; QP 1, v20, 0 truncates at v20's word; v10 = 9;
+    // LP 1, v10, 1 still finds v10 before the truncation point.
+    let body = b"!\x8a\x47\x7fQD\x41\x7fQP\x41\x7f\x94\x7f\x40\x7f!\x8b\x80\x7f\
+        !\x8a\x49\x7fLP\x41\x7f\x8a\x7f\x41\x7f!\x8c\x80\x7f\
+        QP\x41\x7f\x8a\x7f\x41\x7fZZ\0";
+    let mut vm = Vm::new(100).unwrap();
+    execute(&mut vm, &[page(0, body)], &mut Clock::default()).unwrap();
+    assert_eq!(vm.variable(11).unwrap(), 1, "the truncating QP succeeds");
+    assert_eq!(vm.variable(12).unwrap(), 0, "LP reads a truncated slot");
+    assert_eq!(vm.variable(10).unwrap(), 7, "LP restores the saved word");
+    assert_eq!(vm.variable(0).unwrap(), 1, "QP writes a truncated slot");
+}
+
+#[test]
 fn a_second_full_save_replaces_the_slot_contents() {
     let body = b"!\x8a\x47\x7fQD\x41\x7f!\x8a\x49\x7fQD\x41\x7f!\x8a\x43\x7f\
         LP\x41\x7f\x8a\x7f\x41\x7fZZ\0";

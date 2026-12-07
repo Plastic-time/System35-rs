@@ -43,7 +43,6 @@ fn fixed_offsets_headers_counts_and_unterminated_string_tails() {
     let saved = Save::read(&bytes).unwrap();
     assert_eq!(saved.page, 34);
     assert_eq!(saved.pc, 0xbf);
-    assert_eq!(saved.variable_offset, 272);
     assert_eq!(&saved.variables[44..46], &[2, 0]);
     assert_eq!(&bytes[19908..19916], &[0x88, 0x13, 0, 0, 50, 0, 0, 0]);
     assert_eq!(&saved.strings[..5], b"a\0bcd");

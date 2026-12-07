@@ -66,7 +66,6 @@ pub struct Save<'a> {
     pub arrays: Vec<Array<'a>>,
     pub stack_state: [u16; 5],
     pub stack: &'a [u8],
-    pub variable_offset: usize,
 }
 
 impl<'a> Save<'a> {
@@ -179,7 +178,6 @@ impl<'a> Save<'a> {
             arrays,
             stack_state,
             stack: &block[42..],
-            variable_offset: v + 16,
         })
     }
 }

@@ -123,6 +123,13 @@ uses word units. A missing saved array leaves data unchanged and still
 returns success. A zero-length QP truncates at its seek point. These unit
 and truncation quirks are retained; native out-of-bank accesses are refused.
 
+**Observed:** LP/QP read only the header fields they seek through: the
+variable block offset at 144, or the array block at 160 and its table.
+They do not check the version or the other blocks. LP copies the bytes
+still present when the file is shorter than the requested span, and QP
+writes its bytes in place. After a truncating QP, partial reads before
+the truncation point therefore still succeed.
+
 ## Settings file
 
 **Observed:** native global settings use
