@@ -158,7 +158,16 @@ pub(super) fn decode(path: &Path, limits: Limits) -> Result<Pcm, Error> {
     let mut decoder = symphonia::default::get_codecs()
         .make(&stream.parameters, &DecoderOptions { verify: true })
         .map_err(decode_error)?;
+    // Reserve the declared length once (bounded like every later write), then
+    // grow geometrically: exact per-packet growth copies the buffer each time.
     let mut data = Vec::new();
+    let declared = stream
+        .metadata
+        .frame_count
+        .saturating_mul(u64::from(stream.metadata.block_align()))
+        .min(limits.pcm_bytes.min(audio::MAX_PCM_BYTES));
+    data.try_reserve_exact(declared as usize)
+        .map_err(audio::Error::Allocation)?;
     let mut raw_frames = 0_u64;
     loop {
         let packet = match stream.format.next_packet() {
@@ -214,7 +223,7 @@ pub(super) fn decode(path: &Path, limits: Limits) -> Result<Pcm, Error> {
         // Bound the library conversion buffer and final output before either allocation.
         let mut samples = SampleBuffer::<i16>::new(decoded.capacity() as u64, *decoded.spec());
         samples.copy_interleaved_ref(decoded);
-        data.try_reserve_exact(additional as usize)
+        data.try_reserve(additional as usize)
             .map_err(audio::Error::Allocation)?;
         for sample in samples.samples().iter().take(additional as usize / 2) {
             data.extend_from_slice(&sample.to_le_bytes());
