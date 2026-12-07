@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 use system35_host::{Frame, MAX_PIXELS, MAX_SIDE, Palette, Rect, Surface};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(any(test, feature = "testing"))]
 use windows_sys::Win32::System::StationsAndDesktops::{
@@ -40,28 +43,97 @@ const CLASS_STYLE: u32 = CS_HREDRAW | CS_VREDRAW | CS_BYTEALIGNWINDOW;
 const INITIAL_SIZE: (u32, u32) = (640, 400);
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
+/// Whether a standard handle reaches a console, file or pipe.
+fn has_output(kind: STD_HANDLE) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    // SAFETY: the query borrows a process-owned standard handle. It does not
+    // close or replace a redirected pipe supplied by the parent process.
+    unsafe {
+        let handle = GetStdHandle(kind);
+        !handle.is_null()
+            && handle != INVALID_HANDLE_VALUE
+            && GetFileType(handle) != FILE_TYPE_UNKNOWN
+    }
+}
+
 /// GUI builds create no console. Keep redirected handles, or attach the
 /// existing parent console when started by a terminal.
 pub fn attach_terminal() -> bool {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
-    use windows_sys::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    // SAFETY: these queries borrow process-owned standard handles. They do not
-    // close or replace redirected pipes supplied by the parent process.
-    unsafe {
-        for kind in [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE] {
-            let handle = GetStdHandle(kind);
-            if !handle.is_null()
-                && handle != INVALID_HANDLE_VALUE
-                && GetFileType(handle) != FILE_TYPE_UNKNOWN
-            {
-                return true;
-            }
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    if has_output(STD_ERROR_HANDLE) || has_output(STD_OUTPUT_HANDLE) {
+        return true;
+    }
+    // No inherited output: attach only to an existing console. Explorer has
+    // none; this API never allocates a new console window.
+    // SAFETY: attaching changes no handle this process owns.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 }
+}
+
+/// A double-clicked player has no console for its notices. They go to
+/// `system35.log` in the save directory instead. Each run replaces the file;
+/// a run that wrote nothing removes it again.
+pub struct NoticeLog {
+    path: std::path::PathBuf,
+    file: ManuallyDrop<std::fs::File>,
+    previous: HANDLE,
+    created_directory: bool,
+}
+
+impl NoticeLog {
+    pub const NAME: &str = "system35.log";
+
+    pub fn open(directory: &std::path::Path) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        #[cfg(feature = "testing")]
+        let attached =
+            std::env::var_os("SYSTEM35_TEST_NO_TERMINAL").is_none() && has_output(STD_ERROR_HANDLE);
+        #[cfg(not(feature = "testing"))]
+        let attached = has_output(STD_ERROR_HANDLE);
+        if attached {
+            return None;
         }
-        // No inherited output: attach only to an existing console. Explorer
-        // has none; this API never allocates a new console window.
-        AttachConsole(ATTACH_PARENT_PROCESS) != 0
+        let created_directory = !directory.exists();
+        std::fs::create_dir_all(directory).ok()?;
+        let path = directory.join(Self::NAME);
+        let file = std::fs::File::create(&path).ok()?;
+        // SAFETY: the file handle stays open while it is the standard error
+        // handle; Drop restores the previous handle before closing it.
+        let previous = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+        // SAFETY: as above.
+        if unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle()) } == 0 {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        Some(Self {
+            path,
+            file: ManuallyDrop::new(file),
+            previous,
+            created_directory,
+        })
+    }
+}
+
+impl Drop for NoticeLog {
+    fn drop(&mut self) {
+        // A written log keeps receiving later output, such as a final error,
+        // until the process exits.
+        if self.file.metadata().map_or(true, |m| m.len() > 0) {
+            return;
+        }
+        // SAFETY: the empty log stops being standard error before its handle
+        // closes.
+        unsafe {
+            SetStdHandle(STD_ERROR_HANDLE, self.previous);
+            ManuallyDrop::drop(&mut self.file);
+        }
+        let _ = std::fs::remove_file(&self.path);
+        if self.created_directory
+            && let Some(directory) = self.path.parent()
+        {
+            // Only an empty directory is removed.
+            let _ = std::fs::remove_dir(directory);
+        }
     }
 }
 

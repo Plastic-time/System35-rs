@@ -12,7 +12,7 @@ mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
 #[cfg(windows)]
-pub use windows::{Window, attach_terminal, local_time, show_error, ticks};
+pub use windows::{NoticeLog, Window, attach_terminal, local_time, show_error, ticks};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -56,6 +56,13 @@ mod unsupported {
 
     pub fn attach_terminal() -> bool {
         true
+    }
+    /// Notices always reach standard error off Windows.
+    pub struct NoticeLog;
+    impl NoticeLog {
+        pub fn open(_: &std::path::Path) -> Option<Self> {
+            None
+        }
     }
     pub fn show_error(_: &str) -> Result<(), Error> {
         Err(Error::WindowsOnly)
@@ -176,7 +183,7 @@ mod unsupported {
 }
 
 #[cfg(not(windows))]
-pub use unsupported::{Window, attach_terminal, show_error, ticks};
+pub use unsupported::{NoticeLog, Window, attach_terminal, show_error, ticks};
 
 #[cfg(all(test, not(windows)))]
 mod portable_tests {

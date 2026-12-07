@@ -400,9 +400,12 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
     .unwrap();
     fs::create_dir(directory.join("bgm")).unwrap();
     fs::write(directory.join("bgm/Track02.wav"), wave).unwrap();
+    // As if double-clicked: there is no console, so notices would go to a
+    // log. This complete game has none, and an empty log is removed.
     let output = Command::new(&program)
         .current_dir(directory)
         .env("SYSTEM35_AUDIO_CAPTURE", directory.join("audio"))
+        .env("SYSTEM35_TEST_NO_TERMINAL", "1")
         .test_output()
         .unwrap();
     assert!(
@@ -410,7 +413,11 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("no music found"));
+    assert!(
+        !directory.join("system35.log").exists(),
+        "{:?}",
+        fs::read_to_string(directory.join("system35.log"))
+    );
     let submissions = fs::read_to_string(directory.join("audio/submissions.tsv")).unwrap();
     assert!(submissions.contains("Some(Effect(1))"), "{submissions}");
     assert!(submissions.contains("Some(Cd(2))"), "{submissions}");
@@ -671,6 +678,49 @@ fn hand_edited_settings_are_read_and_an_unreadable_file_is_not_replaced() {
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("cannot read settings"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), unreadable);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_player_without_a_console_writes_its_notices_to_a_log() {
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    let fixture = game();
+    let log = fixture.0.join("system35.log");
+    let detached = || {
+        Command::new(
+            std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+        )
+        .arg("play")
+        .arg(&fixture.0)
+        .args(["--runtime", runtime.to_str().unwrap()])
+        .env("SYSTEM35_TEST_NO_TERMINAL", "1")
+        .test_output()
+        .unwrap()
+    };
+    std::fs::write(
+        fixture.0.join("system35.settings"),
+        format!("WindowType=2\n{}\n", "#".repeat(5000)),
+    )
+    .unwrap();
+    let output = detached();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("cannot read settings"), "{stderr}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("notice: cannot read settings"), "{text}");
+    assert!(text.contains("notice: no music found"), "{text}");
+
+    let output = play(&fixture.0, &["--runtime", runtime.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("notice: cannot read settings"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        text,
+        "a console run keeps the log"
+    );
 }
 
 #[cfg(windows)]

@@ -803,6 +803,8 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut output = output;
     let files = crate::files::GameFiles::open(Path::new(directory))?;
     let saves = crate::saves::Saves::new(&files, save_dir.map(Path::new))?;
+    let _notice_log = system35_desktop::NoticeLog::open(saves.directory());
+
     let mut scenarios = input::game_set(&files, b'S')?;
     let images = input::game_set(&files, b'G')?;
     let mut vm = Vm::new(limit)?;

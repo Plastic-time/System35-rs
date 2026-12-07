@@ -224,6 +224,9 @@ directory to carry progress between players. `--save-dir <directory>`
 optionally selects another writable location. An unwritable location
 returns v0=255 to the scenario and keeps playing. Each kind of failure
 (saves, settings, fonts) prints one notice per session.
+`System35-rs.exe` started without a console, for example by a double-click,
+writes its notices to `system35.log` in the same directory instead. Each run
+replaces the log, and a run without notices leaves none.
 
 Settings are UTF-8 `system35.settings` in the same writable directory.
 The file records font, window/fullscreen mode, fullscreen size and automatic
