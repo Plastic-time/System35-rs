@@ -151,4 +151,16 @@ mod unsupported {
 }
 
 #[cfg(not(windows))]
-pub use unsupported::{Window, ticks};
+pub use unsupported::{Window, attach_terminal, show_error, ticks};
+
+#[cfg(all(test, not(windows)))]
+mod portable_tests {
+    #[test]
+    fn diagnostics_have_a_non_windows_entry_point() {
+        assert!(super::attach_terminal());
+        assert_eq!(
+            super::show_error("startup error"),
+            Err(super::Error::WindowsOnly)
+        );
+    }
+}
