@@ -1,8 +1,10 @@
 //! Indexed drawing and platform text for the System 3.5 VM.
 
 pub mod font;
+pub mod audio_runtime;
 pub mod input;
 pub mod live;
+pub mod music;
 pub mod runtime;
 mod scene;
 mod surface;

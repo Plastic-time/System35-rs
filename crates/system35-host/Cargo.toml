@@ -17,6 +17,7 @@ all = "warn"
 system35-core = { path = "../system35-core" }
 png = "0.18.1"
 sha2 = "0.10.9"
+symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
