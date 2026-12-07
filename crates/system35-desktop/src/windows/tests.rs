@@ -705,6 +705,44 @@ fn answer_dialog_owner(owner: usize, ids: Vec<i32>) -> std::thread::JoinHandle<V
 }
 
 #[test]
+fn closing_the_fullscreen_background_asks_the_quit_question() {
+    let Some(assets) = ui_assets() else {
+        return;
+    };
+    on_hidden_desktop(move || {
+        let directory = UiDirectory::new();
+        let window = Window::with_ui(
+            assets,
+            system35_host::settings::Settings::default(),
+            directory.0.clone(),
+        )
+        .unwrap();
+        send(&window, WM_COMMAND, 114, (0, 0));
+        let game = window.handle().unwrap();
+        // SAFETY: the owner query borrows the test's live popup HWND.
+        let background = unsafe { GetWindow(game, GW_OWNER) };
+        assert!(!background.is_null());
+        // Alt+F4 while the black background is the active window.
+        let helper = answer_dialog(&window, vec![IDNO]);
+        // SAFETY: the background belongs to this test's GUI thread.
+        unsafe { SendMessageW(background, WM_SYSCOMMAND, SC_CLOSE as usize, 0) };
+        let open = window.pump().unwrap().open;
+        helper.join().unwrap();
+        assert!(open);
+        // SAFETY: liveness queries borrow the test's HWNDs.
+        unsafe {
+            assert_ne!(IsWindow(background), 0);
+            assert_ne!(IsWindow(game), 0);
+        }
+        let helper = answer_dialog(&window, vec![IDYES]);
+        // SAFETY: as above.
+        unsafe { SendMessageW(background, WM_SYSCOMMAND, SC_CLOSE as usize, 0) };
+        assert!(!window.pump().unwrap().open);
+        helper.join().unwrap();
+    });
+}
+
+#[test]
 fn original_about_quit_confirmation_and_staff_easter_egg_are_modal() {
     let Some(assets) = ui_assets() else {
         return;

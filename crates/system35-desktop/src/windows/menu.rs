@@ -220,7 +220,7 @@ impl Ui {
                 }
                 let instance = GetModuleHandleW(null());
                 let class = WNDCLASSW {
-                    lpfnWndProc: Some(DefWindowProcW),
+                    lpfnWndProc: Some(background_proc),
                     hInstance: instance,
                     hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                     hbrBackground: GetStockObject(BLACK_BRUSH) as HBRUSH,
@@ -249,6 +249,7 @@ impl Ui {
                     return Err(last_error("CreateWindowExW"));
                 }
                 self.background.set(parent);
+                SetWindowLongPtrW(parent, GWLP_USERDATA, hwnd as isize);
                 ShowWindow(parent, SW_SHOWMAXIMIZED);
                 UpdateWindow(parent);
                 SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, parent as isize);
@@ -465,6 +466,29 @@ fn ansi(bytes: &[u8]) -> Result<String, Error> {
         return Err(last_error("MultiByteToWideChar"));
     }
     String::from_utf16(&wide[..n as usize]).map_err(|_| Error::TitleContainsNul)
+}
+/// The black fullscreen background passes a close request, such as Alt+F4
+/// while it is active, to the game window, which asks the quit question.
+/// Native SYSTEM35 lets DefWindowProc destroy the background and with it the
+/// owned game window, skipping that question.
+unsafe extern "system" fn background_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: the user-data slot holds the game HWND stored when this
+    // background was created; posting to a destroyed HWND only fails.
+    unsafe {
+        if message == WM_CLOSE {
+            let game = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HWND;
+            if !game.is_null() {
+                PostMessageW(game, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
 }
 unsafe extern "system" fn staff_callback(
     hwnd: HWND,

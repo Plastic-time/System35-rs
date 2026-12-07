@@ -238,6 +238,8 @@ marker. It offers native window modes and scales, font selection, automatic
 cursor speeds, skip until the next choice, image export, version and quit.
 Fullscreen uses owned windows and leaves the display mode unchanged.
 Its menu appears at the top edge; deactivation returns to windowed mode.
+Closing its black background, such as with Alt+F4, asks the quit question;
+the original runtime closes the game without asking.
 Image export writes the logical indexed DIB to `ALCG0000.BMP` and onward
 in the writable directory. Closing, menu Exit and scenario ZZ0 ask the
 native confirmation question. Two cancelled quits reveal the staff dialog.
