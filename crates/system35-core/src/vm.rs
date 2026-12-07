@@ -82,6 +82,11 @@ pub trait Host {
         None
     }
     fn save_notice(&mut self, _: &str) {}
+    /// LD asks whether a saved PC or return address names an existing
+    /// scenario page and offset before anything is restored.
+    fn scenario_location(&mut self, _: Location) -> bool {
+        true
+    }
     fn restore_graphics(&mut self, _: &[u8; crate::asd::GRAPHICS_BYTES]) -> Result<(), ErrorKind> {
         Ok(())
     }

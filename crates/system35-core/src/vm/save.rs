@@ -271,6 +271,19 @@ impl Vm {
             }
         }
         stack.reverse();
+        let resumed = Location {
+            page: saved.page - 1,
+            offset: saved.pc,
+        };
+        let returns = stack.iter().filter_map(|frame| match frame {
+            Frame::Call { location, .. } => Some(*location),
+            Frame::Words { .. } => None,
+        });
+        for location in std::iter::once(resumed).chain(returns) {
+            if !host.scenario_location(location) {
+                return Err(ErrorKind::Save(asd::Error::Bounds("scenario location")));
+            }
+        }
         let mut graphics = [0; GRAPHICS_BYTES];
         graphics.copy_from_slice(saved.graphics);
         host.restore_graphics(&graphics)?;
@@ -613,6 +626,48 @@ mod tests {
         for write in [false, true] {
             assert!(vm.transfer(&mut bytes, 2, 11, write).is_err());
         }
+    }
+
+    #[test]
+    fn a_saved_pc_or_return_outside_the_scenario_is_refused_before_loading() {
+        struct Pages;
+        impl Host for Pages {
+            fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+            fn ticks(&self) -> u32 {
+                0
+            }
+            fn advance(&mut self, _: u32) {}
+            fn random(&mut self, _: u16) -> u16 {
+                1
+            }
+            fn scenario_location(&mut self, location: Location) -> bool {
+                location.page == 0 && location.offset < 100
+            }
+        }
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        let good = vm.save_bytes().unwrap();
+        vm.stack.push(Frame::Call {
+            location: Location {
+                page: 7,
+                offset: 40,
+            },
+            page_call: true,
+        });
+        vm.stack_bytes = 13;
+        let bad_return = vm.save_bytes().unwrap();
+        let mut bad_page = good.clone();
+        bad_page[128..132].copy_from_slice(&60000u32.to_le_bytes());
+        let mut bad_pc = good.clone();
+        bad_pc[132..136].copy_from_slice(&0xffff_ff00u32.to_le_bytes());
+        let mut vm = Vm::new(100).unwrap();
+        vm.memory.values[10] = 900;
+        for bytes in [&bad_page, &bad_pc, &bad_return] {
+            assert!(vm.load_bytes(bytes, &mut Pages).is_err());
+            assert_eq!(vm.memory.values[10], 900);
+        }
+        vm.load_bytes(&good, &mut Pages).unwrap();
+        assert_eq!(vm.memory.values[10], 0);
     }
 
     #[test]

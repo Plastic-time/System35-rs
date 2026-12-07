@@ -223,6 +223,8 @@ impl AnimationHost for Driver<'_> {
 
 struct PlayHost {
     environment: TextHost,
+    /// Scenario ALD links and their SCO sizes, for LD to check its PCs.
+    pages: Vec<(u32, u32)>,
     window: Window,
     clock: Clock,
     audio_time: AudioTime,
@@ -384,6 +386,11 @@ impl Host for PlayHost {
     fn save_notice(&mut self, message: &str) {
         self.window
             .persistence_notice(&format!("save operation failed: {message}"));
+    }
+    fn scenario_location(&mut self, location: Location) -> bool {
+        self.pages
+            .iter()
+            .any(|&(page, size)| page == location.page && location.offset < size)
     }
     fn restore_graphics(
         &mut self,
@@ -856,8 +863,13 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         tick: clock.ticks(),
         milliseconds: 0,
     };
+    let pages = scenarios
+        .entries()
+        .filter_map(|entry| Some((u32::try_from(entry.link.index).ok()?, entry.size)))
+        .collect();
     let mut host = PlayHost {
         environment,
+        pages,
         window,
         clock,
         audio_time,
