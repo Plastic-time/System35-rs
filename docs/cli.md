@@ -1,6 +1,9 @@
 # Command-line usage
 
-Build with `cargo build -p system35-cli`. The executable is `system35`.
+Build with `cargo build -p system35-cli`. It produces two executables with
+the same commands. `system35` is the console tool used in this guide.
+`System35-rs` is the player: on Windows it opens no console window when
+double-clicked.
 Archive inspection and extraction examples are in the [README](../README.md).
 
 ## Run scenarios
@@ -199,11 +202,12 @@ times do not decide which file wins. Complete names are matched, including
 the documented legacy-extractor spelling; unrelated prefixes are not
 merged. See [disc names, limits and overrides](formats/iso9660.md).
 
-The Windows desktop executable creates no console window when started
-from Explorer. It attaches to an existing parent terminal, and preserves
-redirected output. Errors without a terminal appear in a message box with
-the same diagnostic text. Use the name `System35-rs.exe` beside original
-loose files to keep their `SYSTEM35.EXE` separate.
+`System35-rs.exe` uses the Windows GUI subsystem, so starting it from
+Explorer creates no console window. Errors without a terminal appear in a
+message box with the same diagnostic text. Run from a terminal, it attaches
+to that console and preserves redirected output, but shells do not wait for
+a GUI program or report its exit code; use `system35` for scripts. Its name
+also keeps it apart from an original `SYSTEM35.EXE` beside loose files.
 
 The desktop dependency is optional. A headless CLI build uses
 `cargo build -p system35-cli --no-default-features`; it has no dependency

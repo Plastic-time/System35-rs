@@ -30,7 +30,7 @@ at a copy of the game you own.
 | `system35-core` | ALD archives, SCO scenarios, PMS decoding and VM. Standard library only. |
 | `system35-host` | Software drawing, GDI text, PNG, music sources and software audio mixing. |
 | `system35-desktop` | Windows presentation, local input and waveOut output. |
-| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render, play. |
+| `system35-cli` | `system35` command: inspect, unpack, disassemble, trace, render, play. `System35-rs` is the same program without a console window, for players. |
 
 The desktop dependency is optional; headless builds use `--no-default-features`.
 
@@ -98,7 +98,7 @@ headers, original-runtime addresses, code/data boundaries and text comparison.
 To open the graphical host on Windows:
 
 ```text
-cargo run -p system35-cli -- play <game-data-dir>
+cargo run -p system35-cli -- play <game>
 ```
 
 Supply the complete G and S ALD sets. The font defaults to MS PGothic;
@@ -112,9 +112,9 @@ See [window and timing options](docs/cli.md#play-in-a-window).
 To print scenario text in the terminal:
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file>
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-lines 200
+cargo run -p system35-cli -- run <game> --input <input-file>
+cargo run -p system35-cli -- run <game> --input <input-file> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game> --input <input-file> --max-lines 200
 ```
 
 The data directory must contain the scenario ALD volumes. Execution starts
@@ -133,8 +133,8 @@ limits, error reporting and `--step-limit`.
 ## Render a frame
 
 ```text
-cargo run -p system35-cli -- render <game-data-dir> --at title --out title.png
-cargo run -p system35-cli -- render <game-data-dir> --input <input-file> --at message:1 --out message.png
+cargo run -p system35-cli -- render <game> --at title --out title.png
+cargo run -p system35-cli -- render <game> --input <input-file> --at message:1 --out message.png
 ```
 
 Supply the complete graphics and scenario ALD sets. `--font` overrides

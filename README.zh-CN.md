@@ -15,7 +15,7 @@
 | `system35-core` | ALD 封包、SCO 剧本、PMS 解码、虚拟机。只用标准库。 |
 | `system35-host` | 软件绘图、GDI 文字、PNG、音乐来源和软件混音。 |
 | `system35-desktop` | Windows 显示、本窗口输入和 waveOut 输出。 |
-| `system35-cli` | `system35` 命令：查看、解包、反汇编、跟踪、出帧、开窗口。 |
+| `system35-cli` | `system35` 命令：查看、解包、反汇编、跟踪、出帧、开窗口。`System35-rs` 是同一个程序的玩家版，双击不出控制台窗口。 |
 
 桌面依赖可选。无窗口构建使用 `--no-default-features`。
 
@@ -76,7 +76,7 @@ cargo run -p system35-cli -- sco text <game>SA.ALD
 在 Windows 上打开画面：
 
 ```text
-cargo run -p system35-cli -- play <game-data-dir>
+cargo run -p system35-cli -- play <game>
 ```
 
 传入完整的 G、S 分卷。字体默认 MS PGothic，`--font` 可选择其他已安装字体。
@@ -87,9 +87,9 @@ cargo run -p system35-cli -- play <game-data-dir>
 在终端输出剧本文字：
 
 ```text
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file>
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --choices 5 --seed 1 --trace
-cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-lines 200
+cargo run -p system35-cli -- run <game> --input <input-file>
+cargo run -p system35-cli -- run <game> --input <input-file> --choices 5 --seed 1 --trace
+cargo run -p system35-cli -- run <game> --input <input-file> --max-lines 200
 ```
 
 数据目录须包含剧本 ALD 分卷。VM 从原版入口开始，按实际顺序输出可见消息缓冲区。
@@ -104,8 +104,8 @@ cargo run -p system35-cli -- run <game-data-dir> --input <input-file> --max-line
 ## 渲染一帧
 
 ```text
-cargo run -p system35-cli -- render <game-data-dir> --at title --out title.png
-cargo run -p system35-cli -- render <game-data-dir> --input <input-file> --at message:1 --out message.png
+cargo run -p system35-cli -- render <game> --at title --out title.png
+cargo run -p system35-cli -- render <game> --input <input-file> --at message:1 --out message.png
 ```
 
 传入完整的图像和剧本 ALD 分卷。`--font` 可覆盖默认的 MS PGothic。

@@ -3,6 +3,13 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// The player executable a user double-clicks.
+#[cfg(windows)]
+fn player() -> std::ffi::OsString {
+    std::env::var_os("SYSTEM35_GUI_TEST_EXE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_System35-rs").into())
+}
+
 fn play(path: &Path, args: &[&str]) -> Output {
     Command::new(
         std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
@@ -90,12 +97,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     fs::write(disc.join("DISC.img"), raw).unwrap();
     fs::write(disc.join("DISC.cue"), format!("FILE DISC.img BINARY\nTRACK 1 MODE1/2352\nINDEX 1 00:00:00\nTRACK 2 AUDIO\nINDEX 1 {:02}:{:02}:{:02}\n", blocks / 4500, blocks / 75 % 60, blocks % 75)).unwrap();
     let program = disc.join("System35-rs.exe");
-    fs::copy(
-        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
-        &program,
-    )
-    .unwrap();
+    fs::copy(player(), &program).unwrap();
     let capture = control.0.join("capture");
     assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
     let output = Command::new(program)
@@ -153,19 +155,24 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
 
 #[cfg(windows)]
 #[test]
-fn gui_build_keeps_redirected_terminal_output_and_uses_the_windows_subsystem() {
-    let executable = std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+fn the_player_is_a_gui_executable_and_the_tools_stay_on_the_console() {
+    // A double-clicked player opens no console window. The tools keep the
+    // console subsystem, so a shell waits for them and sees their exit code.
+    let console = std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into());
-    let help = Command::new(&executable).arg("--help").output().unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: system35 ald list"));
-    let bytes = std::fs::read(executable).unwrap();
-    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
-    assert_eq!(&bytes[pe..pe + 4], b"PE\0\0");
-    assert_eq!(
-        u16::from_le_bytes(bytes[pe + 24 + 68..pe + 24 + 70].try_into().unwrap()),
-        2
-    );
+    for (executable, subsystem) in [(player(), 2), (console, 3)] {
+        let help = Command::new(&executable).arg("--help").output().unwrap();
+        assert!(help.status.success());
+        assert!(String::from_utf8_lossy(&help.stdout).contains("usage: system35 ald list"));
+        let bytes = std::fs::read(&executable).unwrap();
+        let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[pe..pe + 4], b"PE\0\0");
+        assert_eq!(
+            u16::from_le_bytes(bytes[pe + 24 + 68..pe + 24 + 70].try_into().unwrap()),
+            subsystem,
+            "{executable:?}"
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -304,12 +311,7 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
     let cleanup = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7fSU\x8a\x7f\x8b\x7fZZ\0");
     let directory = &cleanup.0;
     let program = directory.join("System35-rs.exe");
-    fs::copy(
-        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
-        &program,
-    )
-    .unwrap();
+    fs::copy(player(), &program).unwrap();
     fs::copy(runtime, directory.join("SYSTEM35.EXE")).unwrap();
     let mut wave = b"RIFF".to_vec();
     wave.extend(44_u32.to_le_bytes());
