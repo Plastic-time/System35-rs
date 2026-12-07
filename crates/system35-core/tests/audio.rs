@@ -341,7 +341,8 @@ fn cue_rejects_bad_times_modes_indices_and_paths() {
         "FILE d.bin BINARY\nTRACK 2 AUDIO\nINDEX 1 00:00:00\nINDEX 1 00:00:01",
         "FILE d.bin BINARY\nTRACK 2 AUDIO\nINDEX 1 00:00:02\nTRACK 3 AUDIO\nINDEX 1 00:00:01",
         "FILE d.bin BINARY\nTRACK 0 AUDIO\nINDEX 1 00:00:00",
-        "FILE d.bin BINARY\nTRACK 2 MODE1/2048\nINDEX 1 00:00:00",
+        "FILE d.bin BINARY\nTRACK 1 MODE1/2048\nINDEX 1 00:00:00\nTRACK 2 AUDIO\nINDEX 1 00:00:01",
+        "FILE d.bin BINARY\nTRACK 2 AUDIO\nPOSTGAP 00:02:00\nINDEX 1 00:00:00",
         "FILE d.bin MOTOROLA\nTRACK 2 AUDIO\nINDEX 1 00:00:00",
     ] {
         assert!(CueSheet::parse(text).is_err(), "{text}");
@@ -459,4 +460,18 @@ fn copy_control_flags_do_not_change_a_binary_track_extent() {
         (2352, 2352)
     );
     assert!(CueSheet::parse(&text.replace("FLAGS DCP", "FLAGS")).is_err());
+    assert!(CueSheet::parse(&text.replace("FLAGS DCP", "FLAGS XYZ")).is_err());
+}
+
+#[test]
+fn cue_accepts_standard_directives_from_common_rippers() {
+    let text = "CDTEXTFILE \"disc.cdt\"\nFILE \"data.iso\" BINARY\nTRACK 1 MODE1/2048\nINDEX 1 00:00:00\nFILE \"audio.bin\" BINARY\nTRACK 2 AUDIO\nFLAGS DCP PRE 4CH\nINDEX 1 00:00:00\nPOSTGAP 00:02:00\nTRACK 3 AUDIO\nINDEX 1 00:00:01\n";
+    let sheet = CueSheet::parse(text).unwrap();
+    assert_eq!(
+        sheet.track(1).unwrap().mode,
+        system35_core::audio::cue::TrackMode::Cooked
+    );
+    // A postgap is absent from the file and does not move the next track.
+    assert_eq!(sheet.track_range(2, 4704).unwrap(), (0, 2352));
+    assert_eq!(sheet.track_range(3, 4704).unwrap(), (2352, 2352));
 }

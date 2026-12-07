@@ -2,7 +2,9 @@
 //!
 //! Track numbers are the physical disc numbers. A track spans INDEX 01 to
 //! the next INDEX 01 in its file, or to EOF for the last track in that file.
-//! INDEX 00 is retained; PREGAP describes sectors absent from the raw file.
+//! INDEX 00 is retained; PREGAP and POSTGAP describe sectors absent from the
+//! raw file. A data track with 2048- or 2336-byte sectors is accepted only in
+//! a FILE of its own, since every audio extent is counted in 2352-byte sectors.
 
 use super::{Error, MAX_PCM_BYTES, Metadata, Pcm, allocate, check_limit};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -16,6 +18,8 @@ pub enum TrackMode {
     Audio,
     Mode1Raw,
     Mode2Raw,
+    /// MODE1/2048, MODE2/2048 or MODE2/2336: a data track never read here.
+    Cooked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +73,15 @@ impl CueSheet {
                 reason,
             };
             match command.to_ascii_uppercase().as_str() {
-                "REM" | "TITLE" | "PERFORMER" | "SONGWRITER" | "CATALOG" | "ISRC" => {}
+                "REM" | "TITLE" | "PERFORMER" | "SONGWRITER" | "CATALOG" | "ISRC"
+                | "CDTEXTFILE" => {}
+                // Pre-emphasis (PRE) is not undone; such discs are rare.
                 "FLAGS"
                     if !rest.trim().is_empty()
                         && rest.split_whitespace().all(|flag| {
-                            flag.eq_ignore_ascii_case("DCP") || flag.eq_ignore_ascii_case("SCMS")
+                            ["DCP", "4CH", "PRE", "SCMS"]
+                                .iter()
+                                .any(|known| flag.eq_ignore_ascii_case(known))
                         }) => {}
                 "FILE" => {
                     if sheet.files.len() >= 99 {
@@ -115,6 +123,7 @@ impl CueSheet {
                         "AUDIO" => TrackMode::Audio,
                         "MODE1/2352" => TrackMode::Mode1Raw,
                         "MODE2/2352" => TrackMode::Mode2Raw,
+                        "MODE1/2048" | "MODE2/2048" | "MODE2/2336" => TrackMode::Cooked,
                         _ => return Err(bad("unsupported track sector mode")),
                     };
                     sheet.tracks.push(Track {
@@ -124,6 +133,16 @@ impl CueSheet {
                         indices: Vec::new(),
                         pregap_sectors: 0,
                     });
+                }
+                "POSTGAP" => {
+                    let track = sheet
+                        .tracks
+                        .last()
+                        .ok_or_else(|| bad("postgap precedes TRACK"))?;
+                    let parts: Vec<_> = rest.split_whitespace().collect();
+                    if parts.len() != 1 || sectors(parts[0]).is_none() || track.indices.is_empty() {
+                        return Err(bad("invalid POSTGAP"));
+                    }
                 }
                 "INDEX" | "PREGAP" => {
                     let track = sheet
@@ -197,6 +216,16 @@ impl CueSheet {
             .any(|(file, _)| !sheet.tracks.iter().any(|track| track.file_index == file))
         {
             return Err(Error::Malformed("cue FILE has no tracks"));
+        }
+        if sheet.tracks.iter().any(|cooked| {
+            cooked.mode == TrackMode::Cooked
+                && sheet.tracks.iter().any(|other| {
+                    other.file_index == cooked.file_index && other.mode != TrackMode::Cooked
+                })
+        }) {
+            return Err(Error::Unsupported(
+                "a cooked data track shares its file with raw sectors",
+            ));
         }
         Ok(sheet)
     }

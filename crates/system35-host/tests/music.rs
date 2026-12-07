@@ -760,3 +760,20 @@ mod allocation {
         (result, LARGEST.with(Cell::get))
     }
 }
+
+#[test]
+fn a_separate_cooked_data_file_is_neither_required_nor_read() {
+    let temp = Temp::new();
+    let game = temp.directory("game");
+    fs::write(
+        game.join("DISC.cue"),
+        "FILE \"DATA.ISO\" BINARY\nTRACK 1 MODE1/2048\nINDEX 1 00:00:00\nFILE \"AUDIO.BIN\" BINARY\nTRACK 2 AUDIO\nINDEX 1 00:00:00\n",
+    )
+    .unwrap();
+    fs::write(game.join("AUDIO.BIN"), vec![0x33; 2352]).unwrap();
+    let library = MusicLibrary::discover(&game, None)
+        .unwrap()
+        .library
+        .unwrap();
+    assert_eq!(library.decode_track(2).unwrap().data, vec![0x33; 2352]);
+}

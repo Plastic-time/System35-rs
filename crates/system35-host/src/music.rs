@@ -283,6 +283,15 @@ impl MusicLibrary {
             .canonicalize()?;
         let mut files = Vec::new();
         for relative in &sheet.files {
+            // A file of data tracks only, such as a cooked .iso, is never read.
+            if !sheet
+                .tracks
+                .iter()
+                .any(|track| track.file_index == files.len() && track.mode == TrackMode::Audio)
+            {
+                files.push(parent.join(relative));
+                continue;
+            }
             let raw = parent.join(relative).canonicalize()?;
             if !raw.starts_with(&parent) {
                 return Err(Error::InvalidSource("cue image leaves its directory"));

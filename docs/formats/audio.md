@@ -38,7 +38,13 @@ Its CUE names a BINARY raw image with 2352-byte sectors. BINARY CDDA uses
 signed 16-bit little-endian samples, stereo, 44100 Hz. The reader streams
 the selected physical track from INDEX 01 to the next INDEX 01, or to
 the image's end. INDEX 00 remains part of the preceding track's extent.
-An explicit PREGAP is metadata and does not insert bytes into the image.
+An explicit PREGAP or POSTGAP is metadata and does not insert bytes into
+the image. FLAGS may list DCP, 4CH, PRE and SCMS; pre-emphasis is not
+undone. CDTEXTFILE is ignored. A MODE1/2048, MODE2/2048 or MODE2/2336
+data track is accepted only in a FILE of its own, which is never opened.
+A track that continues into the next FILE (the gap layout some rippers
+write) and FILE types other than BINARY are unsupported, so automatic
+search skips such a sheet.
 [CUE FILE byte order](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.pdf#page=51)
 distinguishes BINARY from big-endian MOTOROLA; the latter is unsupported.
 
