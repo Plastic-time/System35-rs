@@ -83,6 +83,11 @@ impl GameFiles {
                 if files.has(b'S') {
                     files.check_names()?;
                     if files.has(b'G') {
+                        let mut files = files;
+                        if *directory != path {
+                            // An update beside a complete GAMEDATA replaces its file.
+                            files.apply_overrides(std::slice::from_ref(&path))?;
+                        }
                         return Ok(files);
                     }
                     if partial.is_none() {
@@ -172,22 +177,27 @@ impl GameFiles {
         }
         let mut files = candidates.pop().ok_or("no game data track")?;
         files.check_names()?;
-        // The first directory wins. Contents, rather than timestamps, select
-        // the update, just as replacing a loose file would.
-        for overlay in [directory.join("GAMEDATA"), directory.clone()] {
-            let entries = match folder_entries(&overlay) {
+        files.apply_overrides(&[directory.clone(), directory.join("GAMEDATA")])?;
+        Ok(files)
+    }
+
+    /// Replace game files by same-named files in `layers`, nearest first: a
+    /// file beside the executable beats `GAMEDATA`, which beats the base set.
+    /// Contents, rather than timestamps, select the update, just as replacing
+    /// a loose file would.
+    fn apply_overrides(&mut self, layers: &[PathBuf]) -> Result<()> {
+        let mut replaced = vec![false; self.entries.len()];
+        for layer in layers {
+            let entries = match folder_entries(layer) {
                 Ok(entries) => entries,
-                Err(e) if !overlay.exists() => {
-                    let _ = e;
-                    continue;
-                }
+                Err(_) if !layer.exists() => continue,
                 Err(e) => return Err(e),
             };
-            for existing in &mut files.entries {
-                if matches!(existing.location, Location::Folder(_)) {
+            for (existing, replaced) in self.entries.iter_mut().zip(&mut replaced) {
+                if *replaced {
                     continue;
                 }
-                let name = existing.name.to_str().ok_or("non-Unicode disc name")?;
+                let name = existing.name.to_str().ok_or("non-Unicode game file name")?;
                 let alias = patch_alias(name);
                 let matches: Vec<_> = entries
                     .iter()
@@ -199,21 +209,20 @@ impl GameFiles {
                     })
                     .collect();
                 if matches.len() > 1 {
-                    return Err(format!(
-                        "conflicting overrides for {name} in {}",
-                        overlay.display()
-                    )
-                    .into());
+                    return Err(
+                        format!("conflicting overrides for {name} in {}", layer.display()).into(),
+                    );
                 }
                 if let Some(entry) = matches.first() {
                     let Location::Folder(path) = &entry.location else {
                         unreachable!()
                     };
                     existing.location = Location::Folder(path.clone());
+                    *replaced = true;
                 }
             }
         }
-        Ok(files)
+        Ok(())
     }
 
     fn check_names(&self) -> Result<()> {
@@ -466,15 +475,39 @@ mod tests {
         );
     }
     #[test]
-    fn partial_gamedata_overrides_the_disc_before_files_beside_it() {
+    fn a_file_beside_the_executable_beats_gamedata_which_beats_the_disc() {
         let temp = Temp::new();
         let cue = temp.disc(b"TESTSA.ALD;1", false, false);
-        fs::write(temp.0.join("testSA.ald"), b"root").unwrap();
         fs::create_dir(temp.0.join("GAMEDATA")).unwrap();
         fs::write(temp.0.join("GAMEDATA/TESTSA.ALD"), b"gamedata").unwrap();
+        fs::write(temp.0.join("GAMEDATA/SYSTEM35.EXE"), b"gamedata runtime").unwrap();
         let files = GameFiles::open(&cue).unwrap();
         assert_eq!(bytes(&files, "TESTSA.ALD"), b"gamedata");
-        assert_eq!(bytes(&files, "SYSTEM35.EXE"), b"runtime");
+        fs::write(temp.0.join("testSA.ald"), b"root").unwrap();
+        let files = GameFiles::open(&cue).unwrap();
+        assert_eq!(bytes(&files, "TESTSA.ALD"), b"root");
+        assert_eq!(bytes(&files, "SYSTEM35.EXE"), b"gamedata runtime");
+    }
+    #[test]
+    fn an_update_beside_a_complete_gamedata_folder_replaces_its_file() {
+        // A player who copied GAMEDATA out of the disc and then put the
+        // official update beside the executable must get the update.
+        let temp = Temp::new();
+        fs::create_dir(temp.0.join("GAMEDATA")).unwrap();
+        fs::write(temp.0.join("GAMEDATA/testSA.ALD"), b"old").unwrap();
+        fs::write(temp.0.join("GAMEDATA/testGA.ALD"), b"graphics").unwrap();
+        fs::write(temp.0.join("TESTSA.ALD"), b"update").unwrap();
+        let files = GameFiles::open(&temp.0).unwrap();
+        assert_eq!(bytes(&files, "testSA.ALD"), b"update");
+        assert_eq!(bytes(&files, "testGA.ALD"), b"graphics");
+        assert_eq!(
+            files.directory(),
+            temp.0.join("GAMEDATA").canonicalize().unwrap()
+        );
+        fs::write(temp.0.join("testSA.ald"), b"second spelling").unwrap();
+        if fs::read_dir(&temp.0).unwrap().count() == 3 {
+            assert!(GameFiles::open(&temp.0).is_err());
+        }
     }
     #[test]
     fn primary_japanese_names_use_shift_jis_and_unsafe_decoded_names_fail() {

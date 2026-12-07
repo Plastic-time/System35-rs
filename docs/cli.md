@@ -173,7 +173,7 @@ for search order, numbering and limits.
 With no arguments, the executable searches the current folder, then the
 folder beside the executable. Each may hold the game files directly, a
 `GAMEDATA` folder, or a CUE whose data track holds the game. A complete
-loose layout takes priority; a partial patch folder can override a disc.
+loose layout takes priority over a disc.
 
 For the official disc-image layout, put `System35-rs.exe` beside the CUE
 and image, then double-click it:
@@ -191,8 +191,10 @@ out, and no drive needs to be mounted. The existing loose `GAMEDATA` layout
 still works. `run`, `render` and `play` also accept a CUE path in place of
 the game-data directory.
 
-An official update file in `GAMEDATA` beside the CUE overrides the disc's
-file. A matching file beside the CUE is the next priority. Modification
+An official update file overrides the game's copy of the same file. The
+nearest copy wins: a file beside the CUE or executable, then one in
+`GAMEDATA`, then the disc. The same applies to a complete `GAMEDATA`
+folder: an update beside it replaces its file. Modification
 times do not decide which file wins. Complete names are matched, including
 the documented legacy-extractor spelling; unrelated prefixes are not
 merged. See [disc names, limits and overrides](formats/iso9660.md).
