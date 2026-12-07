@@ -215,6 +215,11 @@ impl Vm {
             .iter_mut()
             .zip(saved.strings.as_chunks::<STRING_WIDTH>().0)
         {
+            // String commands refuse overruns, so a slot without NUL can only
+            // come from a damaged file; native code would read into the next.
+            if !input.contains(&0) {
+                return Err(ErrorKind::Save(asd::Error::Bounds("unterminated string")));
+            }
             out.copy_from_slice(input);
         }
         for array in &saved.arrays {
@@ -668,6 +673,22 @@ mod tests {
         }
         vm.load_bytes(&good, &mut Pages).unwrap();
         assert_eq!(vm.memory.values[10], 0);
+    }
+
+    #[test]
+    fn a_saved_string_without_a_terminator_is_refused_before_loading() {
+        let mut vm = Vm::new(100).unwrap();
+        vm.offset = Some(32);
+        vm.memory.strings[1] = [b'a'; STRING_WIDTH];
+        let bad = vm.save_bytes().unwrap();
+        vm.memory.strings[1][STRING_WIDTH - 1] = 0;
+        let good = vm.save_bytes().unwrap();
+        let mut vm = Vm::new(100).unwrap();
+        vm.memory.values[10] = 900;
+        assert!(vm.load_bytes(&bad, &mut Environment).is_err());
+        assert_eq!(vm.memory.values[10], 900);
+        vm.load_bytes(&good, &mut Environment).unwrap();
+        assert_eq!(vm.memory.string(2).unwrap().len(), STRING_WIDTH - 1);
     }
 
     #[test]

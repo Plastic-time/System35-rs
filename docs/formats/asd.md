@@ -116,6 +116,8 @@ range its ZM and ZS accept. LD refuses a save whose text or choice size
 is outside that range: v0=255 and nothing is restored. It also refuses a
 saved PC or call-stack return address whose page is not a scenario ALD link
 or whose offset lies past that page, instead of stopping at the next step.
+A string slot without NUL is refused too: string commands never overrun a
+slot here, so only a damaged file can contain one.
 
 **Observed:** QD first uses `_lopen(WRITE)` and falls back to `_lcreat`.
 Nonempty writes preserve an older, larger file's tail. `_hwrite(..., 0)`
