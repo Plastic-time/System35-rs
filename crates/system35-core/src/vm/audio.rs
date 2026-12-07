@@ -153,6 +153,9 @@ impl Default for State {
 }
 
 impl State {
+    fn prepare(&self, host: &mut impl Host, location: Location, command: Opcode, source: Source, repeats: u16) -> Result<(), ErrorKind> {
+        host.audio_prepare(&Trace { location, command, action: Action::Play, source: Some(source), milliseconds: self.milliseconds, repeats, volume: self.volume, fade_ms: 0, available: false, movie_volume: self.movie_volume })
+    }
     pub fn milliseconds(&self) -> u64 {
         self.milliseconds
     }
@@ -301,6 +304,7 @@ impl Vm {
                         action = Action::Stop;
                     } else {
                         let source = source.ok_or(ErrorKind::Bounds("CD track number"))?;
+                        self.audio.prepare(host, location, opcode, source, self.audio.music_repeats.max(0) as u16)?;
                         let info = host.audio_source(source)?;
                         available = info.is_some();
                         action = Action::Play;
@@ -332,6 +336,9 @@ impl Vm {
                     Source::Effect(values[0])
                 };
                 source = Some(selected);
+                if opcode.bytes() != b"SM" {
+                    self.audio.prepare(host, location, opcode, selected, values[if opcode.bytes() == b"SQ" { 2 } else { 1 }])?;
+                }
                 let info = host.audio_source(selected)?;
                 available = info.is_some();
                 if opcode.bytes() == b"SM" {

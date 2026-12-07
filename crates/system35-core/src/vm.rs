@@ -133,6 +133,8 @@ pub trait Host {
         Ok(None)
     }
     fn audio_trace(&mut self, _: &audio::Trace) {}
+    /// Cut a replaced voice before the host performs source metadata I/O.
+    fn audio_prepare(&mut self, _: &audio::Trace) -> Result<(), ErrorKind> { Ok(()) }
     fn audio_status(&mut self) -> Result<Option<audio::LiveStatus>, ErrorKind> {
         Ok(None)
     }

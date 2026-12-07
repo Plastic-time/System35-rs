@@ -10,6 +10,7 @@ struct AudioHost {
     live: bool,
     playing: bool,
     frames: u64,
+    operations: Vec<&'static str>,
 }
 
 impl Default for AudioHost {
@@ -22,6 +23,7 @@ impl Default for AudioHost {
             live: false,
             playing: false,
             frames: 10,
+            operations: Vec::new(),
         }
     }
 }
@@ -38,6 +40,7 @@ impl Host for AudioHost {
         1
     }
     fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> {
+        self.operations.push("load");
         self.loads.push(source);
         Ok(self.found.then_some(SourceInfo {
             sample_rate: 1000,
@@ -49,6 +52,10 @@ impl Host for AudioHost {
     fn audio_trace(&mut self, trace: &Trace) {
         if trace.action == Action::Play { self.playing = true; }
         self.traces.push(*trace);
+    }
+    fn audio_prepare(&mut self, _: &Trace) -> Result<(), ErrorKind> {
+        self.operations.push("prepare");
+        Ok(())
     }
     fn audio_status(&mut self) -> Result<Option<system35_core::vm::audio::LiveStatus>, ErrorKind> {
         use system35_core::vm::audio::{LiveStatus, MusicStatus};
@@ -405,4 +412,11 @@ fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
     let error = loop { if let Err(error) = vm.step(&decoded, &mut host) { break error; } };
     assert_eq!(error.kind, ErrorKind::Bounds("audio notification burst"));
     assert!(host.traces.len() < 10);
+}
+
+#[test]
+fn replacement_preparation_precedes_metadata_but_preload_does_not_cut_a_voice() {
+    let mut host = AudioHost::default();
+    run(b"SP\x41\x7f\x40\x7fSM\x42\x7fSQ\x41\x7f\x42\x7f\x41\x7fSS\x41\x7fSS\x41\x7fZZ\0", &mut host);
+    assert_eq!(host.operations, ["prepare", "load", "load", "prepare", "load", "prepare", "load"]);
 }

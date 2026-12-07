@@ -332,6 +332,7 @@ fn validate_pcm(pcm: &Pcm) -> io::Result<()> {
 
 type Loader = Box<dyn FnMut(Source) -> io::Result<Option<Pcm>> + Send>;
 enum Message {
+    Prepare(Trace, mpsc::SyncSender<io::Result<()>>),
     Event(Trace),
     Flush(mpsc::SyncSender<io::Result<()>>),
 }
@@ -351,6 +352,17 @@ pub struct AudioRuntime {
 }
 
 impl AudioRuntime {
+    /// Stop the target before the caller reads a replacement's metadata.
+    pub fn prepare(&mut self, event: Trace) -> io::Result<()> {
+        self.check()?;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.send(Message::Prepare(event, sender))?;
+        match receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, "audio replacement preparation timed out")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => { self.finish()?; Err(io::Error::new(io::ErrorKind::BrokenPipe, "audio worker stopped before replacement preparation")) }
+        }
+    }
     pub fn start(sink: Box<dyn OutputSink>, loader: Loader) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(256);
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -526,6 +538,15 @@ fn work(
         };
         if let Some(message) = message {
             match message {
+                Message::Prepare(event, answer) => {
+                    queued = sink.queued_frames()?;
+                    mixer.set_position(mixer.position.saturating_sub(queued));
+                    sink.reset()?;
+                    queued = 0;
+                    mixer.apply(event, None)?;
+                    shared.lock().map_err(|_| io::Error::other("audio state lock poisoned"))?.snapshot = mixer.snapshot(mixer.position);
+                    let _ = answer.send(Ok(()));
+                }
                 Message::Flush(answer) => {
                     let queued = sink.queued_frames()?;
                     playhead = mixer.position.saturating_sub(queued);
@@ -633,7 +654,7 @@ fn feed(sink: &mut dyn OutputSink, mixer: &mut Mixer, queued: u64, output: &mut 
 /// Requests stay ordered; a status barrier waits for the replacement to load.
 fn load_while_playing(loader: &mut Loader, source: Source, sink: &mut dyn OutputSink, mixer: &mut Mixer, shared: &Mutex<Shared>, stop: &AtomicBool) -> io::Result<Option<Pcm>> {
     thread::scope(|scope| {
-        let loading = scope.spawn(move || loader(source));
+        let loading = thread::Builder::new().name("system35-audio-load".into()).spawn_scoped(scope, move || loader(source))?;
         let mut output = [[0; 2]; CHUNK_FRAMES];
         while !loading.is_finished() {
             if !stop.load(Ordering::Acquire) {

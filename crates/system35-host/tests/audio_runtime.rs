@@ -412,6 +412,25 @@ fn music_continues_while_a_replacement_effect_is_loading() {
     assert_eq!(first, [1000; 2]);
 }
 
+#[test]
+fn preparation_cuts_a_voice_before_external_metadata_work_without_emitting_a_command() {
+    let state = Arc::new(Mutex::new(Captured::default()));
+    let mut runtime = AudioRuntime::start(Box::new(Capture(state.clone())), Box::new(|_| Ok(Some(pcm(&[1000; 10000]))))).unwrap();
+    runtime.submit(event(Source::Effect(1), 0)).unwrap();
+    runtime.flush().unwrap();
+    wait_for(|| state.lock().unwrap().queued == 2205);
+    let before = state.lock().unwrap().events.len();
+    runtime.prepare(event(Source::Effect(2), 1)).unwrap();
+    assert_eq!(runtime.snapshot().unwrap().effect, None);
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.queued, 0);
+        assert_eq!(state.events.len(), before);
+        assert_eq!(state.sources.len(), 1);
+    }
+    runtime.finish().unwrap();
+}
+
 fn wait_for(mut predicate: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while !predicate() {
