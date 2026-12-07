@@ -58,14 +58,10 @@ impl AudioTime {
     }
 }
 
-fn pump_audio(
-    audio: &mut Option<crate::audio::Assets>,
-    milliseconds: u64,
-) -> std::result::Result<(), Error> {
+fn pump_audio(audio: &mut Option<crate::audio::Assets>, milliseconds: u64) {
     if let Some(audio) = audio {
-        audio.pump(milliseconds).map_err(Error::Io)?;
+        audio.pump(milliseconds);
     }
-    Ok(())
 }
 
 impl Clock {
@@ -92,7 +88,8 @@ impl system35_host::live::Window for Input<'_> {
         self.window.active()
     }
     fn audio_pump(&mut self) -> std::result::Result<(), Error> {
-        pump_audio(self.audio, self.audio_time.now(self.clock))
+        pump_audio(self.audio, self.audio_time.now(self.clock));
+        Ok(())
     }
     fn key(&self, mode: u16) -> u16 {
         self.window.key(mode)
@@ -284,11 +281,10 @@ impl PlayHost {
         }
         let (rect, row) = self.scene.menu_geometry();
         if row > 0 {
-            let result = pump_audio(
+            pump_audio(
                 &mut self.environment.audio,
                 self.audio_time.now(&self.clock),
             );
-            self.effect(result)?;
         }
         let viewport = self.scene.viewport();
         let count = self
@@ -340,18 +336,15 @@ impl Host for PlayHost {
             tick: self.clock.ticks(),
             milliseconds,
         };
-        let result = pump_audio(&mut self.environment.audio, milliseconds);
-        self.effect(result)
+        pump_audio(&mut self.environment.audio, milliseconds);
+        Ok(())
     }
     fn audio_prepare(
         &mut self,
         trace: &system35_core::vm::audio::Trace,
     ) -> std::result::Result<(), ErrorKind> {
         if let Some(audio) = &mut self.environment.audio {
-            audio.prepare(trace).map_err(|error| {
-                eprintln!("audio: {error}");
-                ErrorKind::HostUnavailable("audio replacement")
-            })?;
+            audio.prepare(trace);
         }
         Ok(())
     }
@@ -362,39 +355,33 @@ impl Host for PlayHost {
         let Some(audio) = &mut self.environment.audio else {
             return Ok(None);
         };
-        audio
-            .status()
-            .map(|status| {
-                Some(
-                    status.map_or_else(LiveStatus::default, |snapshot| LiveStatus {
-                        music: snapshot.music.and_then(|voice| match voice.source {
-                            Source::Cd(physical_track) => Some(MusicStatus {
-                                physical_track,
-                                position_75hz: ((u128::from(voice.position_frames) * 75)
-                                    / u128::from(voice.sample_rate.max(1)))
-                                .min(u128::from(u64::MAX))
-                                    as u64,
-                                remaining_repeats: voice.remaining_repeats,
-                            }),
-                            _ => None,
+        Ok(Some(audio.status().map_or_else(
+            LiveStatus::default,
+            |snapshot| LiveStatus {
+                music: snapshot.music.and_then(|voice| {
+                    match voice.source {
+                        Source::Cd(physical_track) => Some(MusicStatus {
+                            physical_track,
+                            position_75hz: ((u128::from(voice.position_frames) * 75)
+                                / u128::from(voice.sample_rate.max(1)))
+                            .min(u128::from(u64::MAX))
+                                as u64,
+                            remaining_repeats: voice.remaining_repeats,
                         }),
-                        effect_elapsed_ms: snapshot.effect.map(|voice| voice.elapsed_ms()),
-                    }),
-                )
-            })
-            .map_err(|error| {
-                eprintln!("audio: {error}");
-                ErrorKind::HostUnavailable("audio status")
-            })
+                        _ => None,
+                    }
+                }),
+                effect_elapsed_ms: snapshot.effect.map(|voice| voice.elapsed_ms()),
+            },
+        )))
     }
     fn audio_wait(&mut self, milliseconds: u32) -> std::result::Result<(), ErrorKind> {
         let started = self.clock.ticks();
         while self.clock.ticks().wrapping_sub(started) < milliseconds {
-            let result = pump_audio(
+            pump_audio(
                 &mut self.environment.audio,
                 self.audio_time.now(&self.clock),
             );
-            self.effect(result)?;
             let result = self.window.pump().map_err(platform).and_then(|pump| {
                 if pump.open {
                     Ok(())

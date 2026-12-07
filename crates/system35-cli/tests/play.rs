@@ -199,6 +199,62 @@ fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink(
 
 #[cfg(windows)]
 #[test]
+fn a_failed_output_device_stops_sound_once_and_the_game_continues() {
+    use std::fs;
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    if let Err(system35_host::font::Error::FontUnavailable(face)) = system35_host::font::Font::new()
+    {
+        eprintln!("SKIP device failure: font {face} is not installed");
+        return;
+    }
+    let cleanup = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7fSU\x8a\x7f\x8b\x7fSS\x40\x7fZZ\0");
+    let directory = &cleanup.0;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend(8_036_u32.to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend(8_000_u32.to_le_bytes());
+    wave.resize(8_044, 128);
+    fs::write(
+        directory.join("testWA.ALD"),
+        support::fixture(1, &[(b"effect.wav", &wave)], &[(1, 1)], true),
+    )
+    .unwrap();
+    fs::create_dir(directory.join("bgm")).unwrap();
+    fs::write(directory.join("bgm/Track02.wav"), &wave).unwrap();
+    let capture = directory.join("audio");
+    fs::create_dir(&capture).unwrap();
+    fs::write(capture.join("fail-writes"), b"").unwrap();
+    let output = Command::new(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+    )
+    .arg("play")
+    .arg(directory)
+    .args(["--runtime", runtime.to_str().unwrap()])
+    .env("SYSTEM35_AUDIO_CAPTURE", &capture)
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("notice: audio output stopped").count(),
+        1,
+        "{stderr}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn a_reset_completion_can_close_the_replacement_effect_at_the_handler_epilogue() {
     use std::fs;
     let Some(runtime) = window_runtime() else {

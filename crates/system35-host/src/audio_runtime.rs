@@ -8,8 +8,8 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use system35_core::audio::Pcm;
 use system35_core::audio::completion::{DoneAction, EffectCompletionState};
+use system35_core::audio::{Metadata, Pcm};
 use system35_core::vm::audio::{Action, Source, Trace, fade_volume};
 
 pub const OUTPUT_RATE: u32 = 44100;
@@ -530,16 +530,32 @@ fn is_music(event: &Trace) -> bool {
         || matches!(event.command.bytes(), b"SS" | b"SF" | b"SL")
 }
 
+/// The source formats this mixer plays. A loader checks a source's metadata
+/// here before reporting it available; the decoded PCM is checked again.
+pub fn check_playable(metadata: Metadata) -> io::Result<()> {
+    if metadata.sample_rate == 0
+        || metadata.sample_rate > 192_000
+        || !matches!(metadata.channels, 1 | 2)
+        || !matches!(metadata.bits_per_sample, 8 | 16 | 24 | 32)
+        || metadata.frame_count == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "unsupported source format: {} Hz, {} channels, {} bits",
+                metadata.sample_rate, metadata.channels, metadata.bits_per_sample
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_pcm(pcm: &Pcm) -> io::Result<()> {
-    if pcm.sample_rate == 0
-        || pcm.sample_rate > 192_000
-        || !matches!(pcm.channels, 1 | 2)
-        || !matches!(pcm.bits_per_sample, 8 | 16 | 24 | 32)
-        || !pcm
-            .data
-            .len()
-            .is_multiple_of(usize::from(pcm.block_align().max(1)))
-        || pcm.frame_count() == 0
+    check_playable(pcm.metadata())?;
+    if !pcm
+        .data
+        .len()
+        .is_multiple_of(usize::from(pcm.block_align().max(1)))
         || pcm.data.len() as u64 > system35_core::audio::MAX_PCM_BYTES
     {
         return Err(io::Error::new(

@@ -10,6 +10,10 @@ use system35_core::audio::wav;
 #[path = "../../system35-core/tests/support/mod.rs"]
 mod support;
 
+#[path = "../../system35-host/tests/fixtures/music.rs"]
+#[allow(dead_code)]
+mod music_fixtures;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(body: &[u8]) -> Self {
@@ -177,6 +181,31 @@ fn numbered_music_is_discovered_without_flags_and_can_be_overridden() {
         );
         assert!(!stderr.contains("no music found"), "{stderr}");
     }
+}
+
+#[test]
+fn an_unusable_music_file_is_silent_and_the_game_continues() {
+    let fixture = Fixture::new(b"SS\x41\x7fSS\x40\x7fSS\x41\x7fZZ\0");
+    let music = fixture.0.join("bgm");
+    fs::create_dir(&music).unwrap();
+    // Leading padding hides the first MPEG frame from the format probe.
+    let mut mp3 = vec![0; 512];
+    mp3.extend_from_slice(music_fixtures::MP3);
+    fs::write(music.join("Track02.mp3"), mp3).unwrap();
+    let output = run(&fixture.0, &["--trace"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("notice: music track 2 is unusable").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("source=cd:2") && line.ends_with("available=0")),
+        "{stderr}"
+    );
 }
 
 #[test]

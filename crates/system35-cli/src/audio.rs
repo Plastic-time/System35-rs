@@ -1,5 +1,6 @@
 //! Silent source loading and a stable audio trace shared by the CLI hosts.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -7,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use system35_core::ald::ArchiveSet;
 use system35_core::audio::{self, Pcm};
 use system35_core::vm::audio::{Action, Source, SourceInfo, Trace};
-use system35_host::audio_runtime::AudioRuntime;
+use system35_host::audio_runtime::{AudioRuntime, check_playable};
 #[cfg(feature = "desktop")]
 use system35_host::audio_runtime::{OutputSink, Snapshot};
-use system35_host::music::{Discovery, MusicLibrary};
+use system35_host::music::{Discovery, MusicLibrary, shown};
 
 pub(super) struct Assets {
     resources: Arc<Mutex<Resources>>,
@@ -21,39 +22,63 @@ pub(super) struct Assets {
 struct Resources {
     effects: Option<ArchiveSet<File>>,
     music: Discovery,
+    /// Tracks of the player's own music already reported as unusable.
+    unusable: BTreeSet<u16>,
 }
 
 impl Assets {
-    #[cfg(feature = "desktop")]
-    pub fn pump(&mut self, milliseconds: u64) -> std::io::Result<()> {
-        if let Some(runtime) = &mut self.live {
-            runtime.pump(milliseconds)?;
+    /// An output failure (an unplugged device, a failed worker) ends live
+    /// playback once; the game continues silently, as without a sound card.
+    fn output<T>(&mut self, result: std::io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                eprintln!("notice: audio output stopped: {error}");
+                self.live = None;
+                None
+            }
         }
-        Ok(())
     }
     #[cfg(feature = "desktop")]
-    pub fn prepare(&mut self, trace: &Trace) -> std::io::Result<()> {
+    pub fn pump(&mut self, milliseconds: u64) {
         if let Some(runtime) = &mut self.live {
-            runtime.prepare(*trace)?;
+            let result = runtime.pump(milliseconds);
+            self.output(result);
         }
-        Ok(())
+    }
+    #[cfg(feature = "desktop")]
+    pub fn prepare(&mut self, trace: &Trace) {
+        if let Some(runtime) = &mut self.live {
+            let result = runtime.prepare(*trace);
+            self.output(result);
+        }
     }
     pub fn open(game: &Path, music: Option<&Path>, trace: bool) -> crate::Result<Self> {
         let effects = crate::input::optional_game_set(game, b'W')?;
         let music = MusicLibrary::discover(game, music)?;
+        for notice in &music.notices {
+            eprintln!("notice: {notice}");
+        }
+        if effects.is_none() {
+            eprintln!("notice: no sound effect archive (*WA.ALD) found; effects are silent");
+        }
         if music.library.is_none() {
             eprintln!(
                 "notice: no music found; searched {}; expected a .cue with .img/.bin or numbered WAV/FLAC/Ogg/MP3 tracks",
                 music
                     .searched
                     .iter()
-                    .map(|path| path.display().to_string())
+                    .map(|path| shown(path))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
         }
         Ok(Self {
-            resources: Arc::new(Mutex::new(Resources { effects, music })),
+            resources: Arc::new(Mutex::new(Resources {
+                effects,
+                music,
+                unusable: BTreeSet::new(),
+            })),
             live: None,
             trace,
         })
@@ -82,13 +107,12 @@ impl Assets {
         Ok(())
     }
 
+    /// `None` means no live output; the VM then keeps its own clock.
     #[cfg(feature = "desktop")]
-    pub fn status(&mut self) -> std::io::Result<Option<Snapshot>> {
-        let Some(runtime) = &mut self.live else {
-            return Ok(None);
-        };
-        runtime.flush()?;
-        runtime.snapshot().map(Some)
+    pub fn status(&mut self) -> Option<Snapshot> {
+        let runtime = self.live.as_mut()?;
+        let result = runtime.flush().and_then(|()| runtime.snapshot());
+        self.output(result)
     }
 
     pub fn event(&mut self, trace: &Trace) {
@@ -97,10 +121,9 @@ impl Assets {
         }
         if !matches!(trace.action, Action::End | Action::Repeat)
             && let Some(runtime) = &mut self.live
-            && let Err(error) = runtime.submit(*trace).and_then(|()| runtime.flush())
         {
-            eprintln!("notice: audio output stopped: {error}");
-            self.live = None;
+            let result = runtime.submit(*trace).and_then(|()| runtime.flush());
+            self.output(result);
         }
     }
 }
@@ -112,13 +135,21 @@ impl Resources {
                 let Some(music) = &self.music.library else {
                     return Ok(None);
                 };
-                match music.track_metadata(track) {
+                let metadata = match music.track_metadata(track) {
                     Ok(metadata) => metadata,
                     Err(system35_host::music::Error::Audio(
                         audio::Error::MissingTrack(_) | audio::Error::DataTrack(_),
                     )) => return Ok(None),
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        self.unusable(track, &error);
+                        return Ok(None);
+                    }
+                };
+                if let Err(error) = check_playable(metadata) {
+                    self.unusable(track, &error);
+                    return Ok(None);
                 }
+                metadata
             }
             _ => {
                 let Some(pcm) = self.pcm(source)? else {
@@ -156,9 +187,20 @@ impl Resources {
                     Err(system35_host::music::Error::Audio(
                         audio::Error::MissingTrack(_) | audio::Error::DataTrack(_),
                     )) => Ok(None),
-                    Err(error) => Err(error.into()),
+                    Err(error) => {
+                        self.unusable(track, &error);
+                        Ok(None)
+                    }
                 }
             }
+        }
+    }
+
+    /// The player's own music is outside the game's data: a track that cannot
+    /// be read or decoded is silent, like a damaged CD track.
+    fn unusable(&mut self, track: u16, error: &dyn std::fmt::Display) {
+        if self.unusable.insert(track) {
+            eprintln!("notice: music track {track} is unusable and stays silent: {error}");
         }
     }
 
@@ -243,6 +285,9 @@ pub(super) mod capture {
         queued_since: Instant,
         written: u64,
         serial: u64,
+        /// A `fail-writes` file in the capture directory makes every write
+        /// fail, like a device removed during play.
+        fail_writes: bool,
     }
 
     impl Sink {
@@ -257,6 +302,9 @@ pub(super) mod capture {
                 std::fs::create_dir_all(directory)?;
             }
             let mut sink = Self {
+                fail_writes: directory
+                    .as_ref()
+                    .is_some_and(|path| path.join("fail-writes").exists()),
                 events: open("events.tsv")?,
                 submissions: open("submissions.tsv")?,
                 effect_writes: open("effect-writes.tsv")?,
@@ -302,6 +350,9 @@ pub(super) mod capture {
             Ok(())
         }
         fn write(&mut self, frames: &[[i16; 2]]) -> std::io::Result<()> {
+            if self.fail_writes {
+                return Err(std::io::Error::other("injected device failure"));
+            }
             if self.queued_frames()? == 0 {
                 self.queued_since = Instant::now();
                 self.written = 0;
