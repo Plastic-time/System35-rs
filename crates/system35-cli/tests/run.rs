@@ -402,12 +402,15 @@ fn both_japanese_sets_pin_messages_first_choice_and_a_fixed_choice_path() {
             assert_eq!(format!("{:x}", Sha256::digest(&output.stdout)), hash);
             assert!(stderr.contains(&format!("instructions={instructions} distinct-commands=60 messages={messages} draws=63 choices={choices} seed=1 clock-baseline=0")),"{summary:?}");
             let partial_writes = choices * 2;
-            assert!(
-                stderr.contains(&format!(
-                    "coverage: QP executed={partial_writes} stubbed=0 unimplemented=0"
-                )),
+            assert_eq!(
+                stderr
+                    .lines()
+                    .filter(|line| line.starts_with("trace\t") && line.ends_with("\tQP"))
+                    .count(),
+                partial_writes,
                 "{summary:?}"
             );
+            assert!(!stderr.contains("coverage: QP "), "QP is fully implemented");
             assert!(!stderr.contains("unimplemented=1"));
             // Off-screen draws include the benchmark labels fed by the timer answers.
             let draws: String = stderr
