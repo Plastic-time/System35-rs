@@ -103,7 +103,10 @@ fn a_valid_disc_takes_priority_over_conflicting_ripped_track_files() {
     let bgm = temp.directory("free-distribution-example/game/bgm");
     fs::write(bgm.join("Track02.wav"), wav()).unwrap();
     fs::write(bgm.join("Track02.mp3"), fixtures::MP3).unwrap();
-    let library = MusicLibrary::discover(&game, None).unwrap().library.unwrap();
+    let library = MusicLibrary::discover(&game, None)
+        .unwrap()
+        .library
+        .unwrap();
     assert_eq!(library.path(), cue);
 }
 
@@ -420,4 +423,274 @@ fn wav_and_raw_decoding_honor_smaller_output_limits() {
         ),
         Err(Error::Audio(audio::Error::Limit { .. }))
     ));
+}
+
+#[test]
+fn vbr_without_xing_counts_real_packets_instead_of_the_probe_estimate() {
+    let temp = Temp::new();
+    let mut encoded = fixtures::MP3_LOW_FRAME.repeat(20);
+    encoded.extend(fixtures::MP3_HIGH_FRAME.repeat(5));
+    fs::write(temp.0.join("Track02.mp3"), encoded).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    let expected_frames = 25 * 576;
+    assert_eq!(
+        library.track_metadata(2).unwrap().frame_count,
+        expected_frames
+    );
+    assert_eq!(
+        library.decode_track(2).unwrap().frame_count(),
+        expected_frames
+    );
+    // An estimate smaller than the true count must not trim later packets.
+    let mut reverse = fixtures::MP3_HIGH_FRAME.repeat(20);
+    reverse.extend(fixtures::MP3_LOW_FRAME.repeat(5));
+    fs::write(temp.0.join("Track02.mp3"), reverse).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    assert_eq!(
+        library.track_metadata(2).unwrap().frame_count,
+        expected_frames
+    );
+    assert_eq!(
+        library.decode_track(2).unwrap().frame_count(),
+        expected_frames
+    );
+}
+
+#[test]
+fn wave_cue_is_skipped_during_automatic_rip_discovery_but_override_is_typed() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("Track02.wav"), wav()).unwrap();
+    let cue = temp.0.join("Album.cue");
+    fs::write(
+        &cue,
+        "FILE \"Track02.wav\" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    assert_eq!(library.decode_track(2).unwrap().data, [0, 127, 128, 255]);
+    assert!(matches!(
+        MusicLibrary::discover(&temp.0, Some(&cue)),
+        Err(Error::Audio(audio::Error::Unsupported(_)))
+    ));
+}
+
+fn flac_comment(comment: &[u8]) -> Vec<u8> {
+    let mut audio_start = 4;
+    loop {
+        let header = &fixtures::FLAC[audio_start..audio_start + 4];
+        let last = header[0] & 128 != 0;
+        let size = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        audio_start += 4 + size;
+        if last {
+            break;
+        }
+    }
+    let mut bytes = fixtures::FLAC[..42].to_vec();
+    bytes[4] &= 127;
+    bytes.push(0x84);
+    bytes.extend_from_slice(&(comment.len() as u32).to_be_bytes()[1..]);
+    bytes.extend_from_slice(comment);
+    bytes.extend_from_slice(&fixtures::FLAC[audio_start..]);
+    bytes
+}
+
+#[test]
+fn flac_comment_length_is_checked_before_allocation_and_valid_tags_still_decode() {
+    let temp = Temp::new();
+    let mut comment = 0_u32.to_le_bytes().to_vec();
+    comment.extend_from_slice(&1_u32.to_le_bytes());
+    comment.extend_from_slice(&(16_u32 * 1024 * 1024).to_le_bytes());
+    let mut malformed = flac_comment(&comment);
+    malformed.truncate(58);
+    fs::write(temp.0.join("Track02.flac"), &malformed).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    let (result, largest) = allocation::measure(|| {
+        library.decode_track_with_limits(
+            2,
+            Limits {
+                source_bytes: 58,
+                pcm_bytes: 1600,
+            },
+        )
+    });
+    assert!(result.is_err());
+    assert!(
+        largest <= 64 * 1024,
+        "oversized metadata allocated {largest} bytes before rejecting a 58-byte source"
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Audio(audio::Error::Truncated { .. }))
+    ));
+    let mut valid = 4_u32.to_le_bytes().to_vec();
+    valid.extend_from_slice(b"test");
+    valid.extend_from_slice(&1_u32.to_le_bytes());
+    valid.extend_from_slice(&15_u32.to_le_bytes());
+    valid.extend_from_slice(b"TITLE=Synthetic");
+    fs::write(temp.0.join("Track02.flac"), flac_comment(&valid)).unwrap();
+    assert_eq!(library.decode_track(2).unwrap().frame_count(), 800);
+}
+
+fn id3_title(declared: u32, payload: &[u8]) -> Vec<u8> {
+    let size = 10 + payload.len() as u32;
+    let mut bytes = b"ID3\x03\0\0".to_vec();
+    bytes.extend_from_slice(&[
+        (size >> 21) as u8 & 127,
+        (size >> 14) as u8 & 127,
+        (size >> 7) as u8 & 127,
+        size as u8 & 127,
+    ]);
+    bytes.extend_from_slice(b"TIT2");
+    bytes.extend_from_slice(&declared.to_be_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(payload);
+    bytes.extend_from_slice(fixtures::MP3);
+    bytes
+}
+
+#[test]
+fn id3_frame_length_is_checked_before_allocation_and_valid_tags_still_decode() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("Track02.mp3"), id3_title(16 * 1024 * 1024, &[])).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    let (result, largest) = allocation::measure(|| library.decode_track(2));
+    assert!(result.is_err());
+    assert!(
+        largest <= 64 * 1024,
+        "oversized ID3 frame allocated {largest} bytes"
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Audio(audio::Error::Truncated { .. }))
+    ));
+    fs::write(temp.0.join("Track02.mp3"), id3_title(10, b"\0Synthetic")).unwrap();
+    assert_eq!(library.decode_track(2).unwrap().frame_count(), 800);
+}
+
+fn ogg_crc(page: &mut [u8]) {
+    page[22..26].fill(0);
+    let mut crc = 0_u32;
+    for byte in &*page {
+        crc ^= u32::from(*byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04c1_1db7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    page[22..26].copy_from_slice(&crc.to_le_bytes());
+}
+
+#[test]
+fn ogg_comment_lengths_are_validated_before_the_format_probe() {
+    let temp = Temp::new();
+    let mut bytes = fixtures::OGG.to_vec();
+    let start = 58;
+    let segments = usize::from(bytes[start + 26]);
+    let body = start + 27 + segments;
+    let end = body
+        + bytes[start + 27..body]
+            .iter()
+            .map(|value| usize::from(*value))
+            .sum::<usize>();
+    let vendor_length = u32::from_le_bytes(bytes[body + 7..body + 11].try_into().unwrap()) as usize;
+    let comment_length = body + 11 + vendor_length + 4;
+    bytes[comment_length..comment_length + 4]
+        .copy_from_slice(&(16_u32 * 1024 * 1024).to_le_bytes());
+    ogg_crc(&mut bytes[start..end]);
+    fs::write(temp.0.join("Track02.ogg"), bytes).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    let (result, largest) = allocation::measure(|| library.decode_track(2));
+    assert!(result.is_err());
+    assert!(
+        largest <= 64 * 1024,
+        "oversized Ogg comment allocated {largest} bytes"
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Audio(audio::Error::Truncated { .. }))
+    ));
+}
+
+#[test]
+fn zero_xing_frame_count_returns_an_error_instead_of_panicking() {
+    let temp = Temp::new();
+    let mut bytes = fixtures::MP3.to_vec();
+    bytes[41..45].fill(0);
+    fs::write(temp.0.join("Track02.mp3"), bytes).unwrap();
+    let library = MusicLibrary::discover(&temp.0, Some(&temp.0))
+        .unwrap()
+        .library
+        .unwrap();
+    assert!(library.decode_track(2).is_err());
+}
+
+#[allow(unsafe_code)]
+mod allocation {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    thread_local! {
+        static TRACK: Cell<bool> = const { Cell::new(false) };
+        static LARGEST: Cell<usize> = const { Cell::new(0) };
+    }
+    struct Measured;
+    fn observe(size: usize) {
+        let _ = TRACK.try_with(|active| {
+            if active.get() {
+                let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
+            }
+        });
+    }
+    // SAFETY: Calls are forwarded unchanged to System; the thread-local
+    // counters only observe allocation sizes and never access allocations.
+    unsafe impl GlobalAlloc for Measured {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            observe(layout.size());
+            // SAFETY: Forward the caller's unchanged allocation layout.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            observe(layout.size());
+            // SAFETY: Forward the caller's unchanged allocation layout.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            observe(size);
+            // SAFETY: Forward the caller's live pointer, layout and new size.
+            unsafe { System.realloc(pointer, layout, size) }
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            // SAFETY: Forward the original pointer and allocation layout.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+    #[global_allocator]
+    static ALLOCATOR: Measured = Measured;
+    pub fn measure<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+        LARGEST.with(|largest| largest.set(0));
+        TRACK.with(|active| active.set(true));
+        let result = operation();
+        TRACK.with(|active| active.set(false));
+        (result, LARGEST.with(Cell::get))
+    }
 }

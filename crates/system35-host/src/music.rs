@@ -181,6 +181,9 @@ impl MusicLibrary {
                                 // A cue without its image is not an available source.
                                 Err(Error::Io(error))
                                     if error.kind() == std::io::ErrorKind::NotFound => {}
+                                // Unsupported cue layouts do not hide otherwise
+                                // usable numbered rips in an automatic search.
+                                Err(Error::Audio(audio::Error::Unsupported(_))) => {}
                                 Err(error) => return Err(error),
                             }
                         } else if matches!(ext.as_str(), "wav" | "flac" | "ogg" | "mp3")
@@ -236,7 +239,19 @@ impl MusicLibrary {
         let mut text = String::new();
         file.take(MAX_CUE_BYTES as u64 + 1)
             .read_to_string(&mut text)?;
-        let sheet = CueSheet::parse(&text)?;
+        let sheet = CueSheet::parse(&text).map_err(|error| match error {
+            audio::Error::Cue { reason, .. }
+                if matches!(
+                    reason,
+                    "only BINARY raw images are supported"
+                        | "unsupported track sector mode"
+                        | "unsupported cue directive"
+                ) =>
+            {
+                Error::Audio(audio::Error::Unsupported(reason))
+            }
+            error => Error::Audio(error),
+        })?;
         let parent = path
             .parent()
             .ok_or(Error::InvalidSource("cue has no parent directory"))?
@@ -248,9 +263,9 @@ impl MusicLibrary {
                 return Err(Error::InvalidSource("cue image leaves its directory"));
             }
             if !matches!(extension(&raw).as_str(), "img" | "bin") {
-                return Err(Error::InvalidSource(
+                return Err(Error::Audio(audio::Error::Unsupported(
                     "cue image must have .img or .bin extension",
-                ));
+                )));
             }
             let file = File::open(&raw)?;
             let length = file.metadata()?.len();
@@ -268,7 +283,9 @@ impl MusicLibrary {
             .iter()
             .any(|track| track.number >= 2 && track.mode == TrackMode::Audio)
         {
-            return Err(Error::InvalidSource("cue has no playable music tracks"));
+            return Err(Error::Audio(audio::Error::Unsupported(
+                "cue has no playable music tracks",
+            )));
         }
         Ok(Self {
             source: Source::Cue {
