@@ -126,7 +126,29 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     assert_eq!(pcm[0], [0, 128, 255, 64, 1, 2, 3, 4]);
     assert_eq!(pcm[1].len(), 2352);
     assert!(pcm[1].iter().all(|b| *b == 0x11));
-    assert_eq!(fs::read_dir(disc).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
+
+    // The same data source is playable without any audio track in its CUE.
+    let cue = disc.join("DISC.cue");
+    let text = fs::read_to_string(&cue).unwrap();
+    fs::write(&cue, text.split("TRACK 2 AUDIO").next().unwrap()).unwrap();
+    let capture = control.0.join("capture-no-music");
+    let output = Command::new(disc.join("System35-rs.exe"))
+        .current_dir(&disc)
+        .env("SYSTEM35_AUDIO_CAPTURE", &capture)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("notice: no music found"), "{stderr}");
+    let submitted = fs::read_to_string(capture.join("submissions.tsv")).unwrap();
+    assert!(submitted.contains("Some(Effect(1))"), "{submitted}");
+    assert!(!submitted.contains("Some(Cd(2))"), "{submitted}");
+    assert_eq!(
+        fs::read(capture.join("source-00001.pcm")).unwrap(),
+        [0, 128, 255, 64, 1, 2, 3, 4]
+    );
+    assert_eq!(fs::read_dir(&disc).unwrap().count(), 3);
 }
 
 #[cfg(windows)]
