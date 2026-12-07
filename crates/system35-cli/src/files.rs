@@ -496,6 +496,38 @@ mod tests {
             b"scenario"
         );
     }
+    #[test]
+    fn music_uses_the_game_cue_when_an_unrelated_audio_cue_sorts_first() {
+        use std::io::Write;
+        use system35_host::music::MusicLibrary;
+        let temp = Temp::new();
+        let cue = temp.disc(b"TESTSA.ALD;1", false, true);
+        let blocks = fs::metadata(temp.0.join("DISC.img")).unwrap().len() / 2352;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(temp.0.join("DISC.img"))
+            .unwrap()
+            .write_all(&[0x11; 2352])
+            .unwrap();
+        fs::write(&cue, format!("FILE DISC.img BINARY\nTRACK 1 MODE1/2352\nINDEX 1 00:00:00\nTRACK 2 AUDIO\nINDEX 1 {:02}:{:02}:{:02}\n", blocks / 4500, blocks / 75 % 60, blocks % 75)).unwrap();
+        fs::write(temp.0.join("OTHER.bin"), [0x22; 2352]).unwrap();
+        fs::write(
+            temp.0.join("00-other.cue"),
+            "FILE OTHER.bin BINARY\nTRACK 2 AUDIO\nINDEX 1 00:00:00\n",
+        )
+        .unwrap();
+        let files = GameFiles::open(&temp.0).unwrap();
+        let selected = MusicLibrary::discover(files.directory(), files.music())
+            .unwrap()
+            .library
+            .unwrap();
+        assert_eq!(selected.decode_track(2).unwrap().data, [0x11; 2352]);
+        let unrelated = MusicLibrary::discover(files.directory(), None)
+            .unwrap()
+            .library
+            .unwrap();
+        assert_eq!(unrelated.decode_track(2).unwrap().data, [0x22; 2352]);
+    }
     #[cfg(feature = "desktop")]
     #[test]
     fn runtime_override_uses_the_source_and_refuses_wrong_builds() {
