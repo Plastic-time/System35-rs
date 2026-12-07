@@ -273,6 +273,72 @@ impl PlayHost {
 }
 
 impl Host for PlayHost {
+    fn audio_prepare(
+        &mut self,
+        trace: &system35_core::vm::audio::Trace,
+    ) -> std::result::Result<(), ErrorKind> {
+        if let Some(audio) = &mut self.environment.audio {
+            audio.prepare(trace).map_err(|error| {
+                eprintln!("audio: {error}");
+                ErrorKind::HostUnavailable("audio replacement")
+            })?;
+        }
+        Ok(())
+    }
+    fn audio_status(
+        &mut self,
+    ) -> std::result::Result<Option<system35_core::vm::audio::LiveStatus>, ErrorKind> {
+        use system35_core::vm::audio::{LiveStatus, MusicStatus, Source};
+        let Some(audio) = &mut self.environment.audio else {
+            return Ok(None);
+        };
+        audio
+            .status()
+            .map(|status| {
+                status.map(|snapshot| LiveStatus {
+                    music: snapshot.music.and_then(|voice| match voice.source {
+                        Source::Cd(physical_track) => Some(MusicStatus {
+                            physical_track,
+                            position_75hz: ((u128::from(voice.position_frames) * 75)
+                                / u128::from(voice.sample_rate.max(1)))
+                            .min(u128::from(u64::MAX))
+                                as u64,
+                            remaining_repeats: voice.remaining_repeats,
+                        }),
+                        _ => None,
+                    }),
+                    effect_elapsed_ms: snapshot.effect.map(|voice| voice.elapsed_ms()),
+                })
+            })
+            .map_err(|error| {
+                eprintln!("audio: {error}");
+                ErrorKind::HostUnavailable("audio status")
+            })
+    }
+    fn audio_wait(&mut self, milliseconds: u32) -> std::result::Result<(), ErrorKind> {
+        let started = self.clock.ticks();
+        while self.clock.ticks().wrapping_sub(started) < milliseconds {
+            let result = self.window.pump().map_err(platform).and_then(|pump| {
+                if pump.open {
+                    Ok(())
+                } else {
+                    Err(Error::Unsupported("window closed"))
+                }
+            });
+            self.effect(result)?;
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+    fn audio_source(
+        &mut self,
+        source: system35_core::vm::audio::Source,
+    ) -> std::result::Result<Option<system35_core::vm::audio::SourceInfo>, ErrorKind> {
+        self.environment.audio_source(source)
+    }
+    fn audio_trace(&mut self, trace: &system35_core::vm::audio::Trace) {
+        self.environment.audio_trace(trace);
+    }
     fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
     fn graphics(
         &mut self,
@@ -517,8 +583,8 @@ fn load_marker(path: &Path) -> Result<[u8; 32]> {
 
 pub fn run(args: &[OsString]) -> Result<u8> {
     let (directory, args) = args.split_first().ok_or(crate::USAGE)?;
-    let (mut seed, mut baseline, mut font, mut input_file, mut at, mut out, mut runtime) =
-        (None, None, None, None, None, None, None);
+    let (mut seed, mut baseline, mut font, mut input_file, mut at, mut out, mut runtime, mut music) =
+        (None, None, None, None, None, None, None, None);
     let mut limit = DEFAULT_STEP_LIMIT;
     let mut seen = std::collections::BTreeSet::new();
     let mut trace = false;
@@ -551,6 +617,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
             Some("--font") => font = Some(string()?),
             Some("--input") => input_file = Some(value),
             Some("--runtime") => runtime = Some(value),
+            Some("--music") => music = Some(value),
             Some("--step-limit") => {
                 limit = string()?
                     .parse()
@@ -597,6 +664,22 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let seed = seed.unwrap_or(baseline);
     let clock = Clock { started, baseline };
     let mut environment = TextHost::new(seed, baseline);
+    let mut audio = crate::audio::Assets::open(Path::new(directory), music.map(Path::new), trace)?;
+    #[cfg(feature = "testing")]
+    let sink: std::io::Result<Box<dyn system35_host::audio_runtime::OutputSink>> =
+        crate::audio::capture::Sink::new(
+            std::env::var_os("SYSTEM35_AUDIO_CAPTURE").map(std::path::PathBuf::from),
+        )
+        .map(|sink| Box::new(sink) as Box<dyn system35_host::audio_runtime::OutputSink>);
+    #[cfg(not(feature = "testing"))]
+    let sink: std::io::Result<Box<dyn system35_host::audio_runtime::OutputSink>> =
+        system35_desktop::audio::WaveOut::open()
+            .map(|sink| Box::new(sink) as Box<dyn system35_host::audio_runtime::OutputSink>);
+    match sink.and_then(|sink| audio.start(sink)) {
+        Ok(()) => {}
+        Err(error) => eprintln!("notice: audio output unavailable: {error}"),
+    }
+    environment.audio = Some(audio);
     if let Some(file) = input_file {
         environment.load_input(file)?;
     }

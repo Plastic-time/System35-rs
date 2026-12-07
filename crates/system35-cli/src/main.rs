@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use encoding_rs::SHIFT_JIS;
 
+mod audio;
 mod extract;
 mod input;
 #[cfg(feature = "desktop")]
@@ -15,6 +16,8 @@ mod play;
 mod render;
 mod runner;
 mod scenario;
+#[cfg(any(feature = "desktop", test))]
+mod startup;
 
 use input::open_set;
 
@@ -25,15 +28,17 @@ usage: system35 ald list <file.ald>...
        system35 sco text <file.ald>... [--encoding <code-page>]
        system35 run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]
                     [--seed N] [--clock-baseline N] [--step-limit N] [--encoding <code-page>]
-                    [--desktop W,H,BPP] [--input <file>]
+                    [--desktop W,H,BPP] [--input <file>] [--music <cue-or-directory>]
        system35 render <game-data-dir> --at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT]
                        --out <file.png> [--input <file>] [--choices 1,2,1] [--font <face>]
-                       [--highlight N]
+                       [--highlight N] [--trace] [--music <cue-or-directory>]
                        [--seed N] [--clock-baseline N] [--step-limit N]
        system35 play <game-data-dir> [--font <face>] [--seed N] [--input <file>]
                      [--clock-baseline N] [--step-limit N] [--runtime <SYSTEM35.EXE>] [--trace]
+                     [--music <cue-or-directory>]
                      [--at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT] --out <file.png>]
 
+With no arguments, start play in the current game or beside the executable.
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
 List columns: link (zero-based), volume, name (Shift-JIS), size, offset,
@@ -54,6 +59,12 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match args.as_slice() {
+        #[cfg(feature = "desktop")]
+        [] => (|| {
+            let directory =
+                startup::data_directory(&std::env::current_dir()?, &std::env::current_exe()?)?;
+            play::run(&[directory.into_os_string()])
+        })(),
         [command, inputs @ ..] if command == "run" => runner::run(inputs),
         [command, inputs @ ..] if command == "render" => render::run(inputs),
         #[cfg(feature = "desktop")]

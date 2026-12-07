@@ -92,6 +92,14 @@ struct Cleanup(std::path::PathBuf);
 #[cfg(windows)]
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(
+            self.0
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("system35-play-")
+        );
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
@@ -129,6 +137,64 @@ fn game_with_body(body: &[u8]) -> Cleanup {
     )
     .unwrap();
     Cleanup(directory)
+}
+
+#[cfg(windows)]
+#[test]
+fn no_argument_start_finds_game_and_music_and_submits_effects_to_a_capture_sink() {
+    use std::fs;
+    let Some(runtime) = window_runtime() else {
+        return;
+    };
+    if let Err(system35_host::font::Error::FontUnavailable(face)) = system35_host::font::Font::new()
+    {
+        eprintln!("SKIP no-argument play: font {face} is not installed");
+        return;
+    }
+    let cleanup = game_with_body(b"SS\x41\x7fSP\x41\x7f\x40\x7fSU\x8a\x7f\x8b\x7fZZ\0");
+    let directory = &cleanup.0;
+    let program = directory.join("System35-rs.exe");
+    fs::copy(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+        &program,
+    )
+    .unwrap();
+    fs::copy(runtime, directory.join("SYSTEM35.EXE")).unwrap();
+    let mut wave = b"RIFF".to_vec();
+    wave.extend(44_u32.to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend(8_u32.to_le_bytes());
+    wave.extend([0, 128, 255, 64, 1, 2, 3, 4]);
+    fs::write(
+        directory.join("testWA.ALD"),
+        support::fixture(1, &[(b"effect.wav", &wave)], &[(1, 1)], true),
+    )
+    .unwrap();
+    fs::create_dir(directory.join("bgm")).unwrap();
+    fs::write(directory.join("bgm/Track02.wav"), wave).unwrap();
+    let output = Command::new(&program)
+        .current_dir(directory)
+        .env("SYSTEM35_AUDIO_CAPTURE", directory.join("audio"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("no music found"));
+    let submissions = fs::read_to_string(directory.join("audio/submissions.tsv")).unwrap();
+    assert!(submissions.contains("Some(Effect(1))"), "{submissions}");
+    assert!(submissions.contains("Some(Cd(2))"), "{submissions}");
 }
 
 #[cfg(windows)]

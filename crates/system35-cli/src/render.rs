@@ -96,6 +96,15 @@ pub(super) fn report_unavailable_effect(scene: &mut Scene) {
 }
 
 impl Host for RenderHost {
+    fn audio_source(
+        &mut self,
+        source: system35_core::vm::audio::Source,
+    ) -> std::result::Result<Option<system35_core::vm::audio::SourceInfo>, ErrorKind> {
+        self.environment.audio_source(source)
+    }
+    fn audio_trace(&mut self, trace: &system35_core::vm::audio::Trace) {
+        self.environment.audio_trace(trace);
+    }
     fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
     fn graphics(
         &mut self,
@@ -208,11 +217,16 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let (mut at, mut out, mut input_file, mut choices, mut font, mut highlight) =
         (None, None, None, None, None, None);
     let (mut seed, mut baseline, mut step_limit) = (1, 0, DEFAULT_STEP_LIMIT);
+    let (mut trace, mut music) = (false, None);
     let mut seen = std::collections::HashSet::new();
     let mut args = args.iter();
     while let Some(option) = args.next() {
         if !seen.insert(option) {
             return Err(format!("repeated {}", option.to_string_lossy()).into());
+        }
+        if option == "--trace" {
+            trace = true;
+            continue;
         }
         let value = args.next().ok_or("render option requires a value")?;
         let text = || value.to_str().ok_or("render option requires Unicode text");
@@ -220,6 +234,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
             Some("--at") => at = Some(At::parse(text()?)?),
             Some("--out") => out = Some(value),
             Some("--input") => input_file = Some(value),
+            Some("--music") => music = Some(value),
             Some("--font") => font = Some(text()?),
             Some("--seed") => {
                 seed = text()?
@@ -293,6 +308,11 @@ pub fn run(args: &[OsString]) -> Result<u8> {
         menus: 0,
     };
     host.scene.set_font(font.unwrap_or("MS PGothic"))?;
+    host.environment.audio = Some(crate::audio::Assets::open(
+        Path::new(directory),
+        music.map(Path::new),
+        trace,
+    )?);
     if let Some(file) = input_file {
         host.environment.load_input(file)?;
     }

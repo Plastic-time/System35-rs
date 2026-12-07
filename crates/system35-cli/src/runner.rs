@@ -24,6 +24,7 @@ pub(super) struct TextHost {
     baseline: u32,
     display: [u16; 3],
     input: InputMap,
+    pub(super) audio: Option<crate::audio::Assets>,
 }
 
 impl TextHost {
@@ -35,6 +36,7 @@ impl TextHost {
             baseline,
             display: [640, 480, 32],
             input: InputMap::default(),
+            audio: None,
         }
     }
 
@@ -53,6 +55,23 @@ impl TextHost {
 }
 
 impl Host for TextHost {
+    fn audio_source(
+        &mut self,
+        source: system35_core::vm::audio::Source,
+    ) -> std::result::Result<Option<system35_core::vm::audio::SourceInfo>, ErrorKind> {
+        let Some(audio) = &mut self.audio else {
+            return Ok(None);
+        };
+        audio.source(source).map_err(|error| {
+            eprintln!("audio: {error}");
+            ErrorKind::HostUnavailable("audio source")
+        })
+    }
+    fn audio_trace(&mut self, trace: &system35_core::vm::audio::Trace) {
+        if let Some(audio) = &mut self.audio {
+            audio.event(trace);
+        }
+    }
     fn timer(&mut self, location: Location, elapsed: u16) -> u16 {
         self.input
             .timers
@@ -157,6 +176,7 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut display = None;
     let mut input = None;
     let mut choices = None;
+    let mut music = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
         if option == "--trace" {
@@ -170,6 +190,15 @@ pub fn run(args: &[OsString]) -> Result<u8> {
                 .is_some()
             {
                 return Err("repeated --input".into());
+            }
+            continue;
+        }
+        if option == "--music" {
+            if music
+                .replace(args.next().ok_or("--music requires a path")?)
+                .is_some()
+            {
+                return Err("repeated --music".into());
             }
             continue;
         }
@@ -238,6 +267,11 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     let mut archives = crate::input::game_set(Path::new(directory), b'S')?;
     let mut vm = Vm::new(step_limit)?;
     let mut host = TextHost::new(seed, baseline);
+    host.audio = Some(crate::audio::Assets::open(
+        Path::new(directory),
+        music.map(Path::new),
+        trace,
+    )?);
     if let Some(display) = display {
         host.display = display;
     }

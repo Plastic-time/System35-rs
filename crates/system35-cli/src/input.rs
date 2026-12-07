@@ -71,6 +71,23 @@ fn display_prefix(prefix: &[u8]) -> String {
 }
 
 pub fn game_set(directory: &Path, resource: u8) -> crate::Result<ArchiveSet<File>> {
+    optional_game_set(directory, resource)?.ok_or_else(|| {
+        format!(
+            "no {} ALD volumes found in the data directory",
+            match resource {
+                b'S' => "scenario",
+                b'W' => "sound",
+                _ => "graphics",
+            }
+        )
+        .into()
+    })
+}
+
+pub fn optional_game_set(
+    directory: &Path,
+    resource: u8,
+) -> crate::Result<Option<ArchiveSet<File>>> {
     let mut inputs = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -94,16 +111,8 @@ pub fn game_set(directory: &Path, resource: u8) -> crate::Result<ArchiveSet<File
         }
     }
     if inputs.is_empty() {
-        return Err(format!(
-            "no {} ALD volumes found in the data directory",
-            if resource == b'S' {
-                "scenario"
-            } else {
-                "graphics"
-            }
-        )
-        .into());
+        return Ok(None);
     }
     inputs.sort();
-    open_set(&inputs)
+    open_set(&inputs).map(Some)
 }
