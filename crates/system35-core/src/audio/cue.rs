@@ -18,7 +18,8 @@ pub enum TrackMode {
     Audio,
     Mode1Raw,
     Mode2Raw,
-    /// MODE1/2048, MODE2/2048 or MODE2/2336: a data track never read here.
+    Mode1Cooked,
+    /// MODE2/2048 or MODE2/2336: a data track never read here.
     Cooked,
 }
 
@@ -123,7 +124,8 @@ impl CueSheet {
                         "AUDIO" => TrackMode::Audio,
                         "MODE1/2352" => TrackMode::Mode1Raw,
                         "MODE2/2352" => TrackMode::Mode2Raw,
-                        "MODE1/2048" | "MODE2/2048" | "MODE2/2336" => TrackMode::Cooked,
+                        "MODE1/2048" => TrackMode::Mode1Cooked,
+                        "MODE2/2048" | "MODE2/2336" => TrackMode::Cooked,
                         _ => return Err(bad("unsupported track sector mode")),
                     };
                     sheet.tracks.push(Track {
@@ -219,10 +221,11 @@ impl CueSheet {
             return Err(Error::Malformed("cue FILE has no tracks"));
         }
         if sheet.tracks.iter().any(|cooked| {
-            cooked.mode == TrackMode::Cooked
-                && sheet.tracks.iter().any(|other| {
-                    other.file_index == cooked.file_index && other.mode != TrackMode::Cooked
-                })
+            matches!(cooked.mode, TrackMode::Cooked | TrackMode::Mode1Cooked)
+                && sheet
+                    .tracks
+                    .iter()
+                    .any(|other| other.file_index == cooked.file_index && other.mode != cooked.mode)
         }) {
             return Err(Error::Unsupported(
                 "a cooked data track shares its file with raw sectors",

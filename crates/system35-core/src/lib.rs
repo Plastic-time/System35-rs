@@ -13,5 +13,6 @@
 pub mod ald;
 pub mod audio;
 pub mod image;
+pub mod iso9660;
 pub mod sco;
 pub mod vm;

@@ -470,7 +470,7 @@ fn cue_accepts_standard_directives_from_common_rippers() {
     let sheet = CueSheet::parse(text).unwrap();
     assert_eq!(
         sheet.track(1).unwrap().mode,
-        system35_core::audio::cue::TrackMode::Cooked
+        system35_core::audio::cue::TrackMode::Mode1Cooked
     );
     // A postgap is absent from the file and does not move the next track.
     assert_eq!(sheet.track_range(2, 4704).unwrap(), (0, 2352));
