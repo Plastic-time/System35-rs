@@ -9,12 +9,14 @@ Archive inspection and extraction examples are in the [README](../README.md).
 ## Run scenarios
 
 ```text
-system35 run <game-data-dir> --input <input-file>
-system35 run <game-data-dir> --input <input-file> --choices 5 --seed 1
-system35 run <game-data-dir> --input <input-file> --max-lines 200 --trace
+system35 run <game> --input <input-file>
+system35 run <game> --input <input-file> --choices 5 --seed 1
+system35 run <game> --input <input-file> --max-lines 200 --trace
 ```
 
-The directory must contain the scenario ALD volumes. Execution starts at
+The game path is a folder holding the scenario ALD volumes, a folder with
+such a `GAMEDATA` folder, or a CUE sheet whose data track holds the game
+(see [starting without arguments](#play-in-a-window)). Execution starts at
 the native first link and its SCO header entry. The CLI prints visible
 message buffers. A line may include literal text, formatted numbers and
 stored strings. Offscreen draws stay out of stdout.
@@ -63,10 +65,10 @@ saves and a full playthrough are incomplete.
 ## Render indexed frames
 
 ```text
-system35 render <game-data-dir> --at title --out title.png
-system35 render <game-data-dir> --input <input-file> --at message:1 --out message.png
-system35 render <game-data-dir> --input <input-file> --at choice:1 --highlight 5 --out menu.png
-system35 render <game-data-dir> --input <input-file> --choices 5 --at pc:13:0x145:2 --out map.png
+system35 render <game> --at title --out title.png
+system35 render <game> --input <input-file> --at message:1 --out message.png
+system35 render <game> --input <input-file> --at choice:1 --highlight 5 --out menu.png
+system35 render <game> --input <input-file> --choices 5 --at pc:13:0x145:2 --out map.png
 ```
 
 The data directory must contain the complete G and S ALD sets. The renderer
@@ -122,9 +124,9 @@ branches that depend on the benchmark result can differ from the original.
 ## Play in a window
 
 ```text
-system35 play <game-data-dir>
-system35 play <game-data-dir> --font "MS PGothic" --seed 1
-system35 play <game-data-dir> --runtime <SYSTEM35.EXE>
+system35 play <game>
+system35 play <game> --font "MS PGothic" --seed 1
+system35 play <game> --runtime <SYSTEM35.EXE>
 ```
 
 `play` requires Windows and the complete G and S ALD sets; W volumes supply
@@ -155,7 +157,7 @@ clearly. Other custom bitmap characters remain incomplete.
 For a displayed checkpoint, combine `--at` with `--out`:
 
 ```text
-system35 play <game-data-dir> --at message:1 --out message.png
+system35 play <game> --at message:1 --out message.png
 ```
 
 The checkpoint syntax matches `render`. The PNG contains the logical
@@ -195,7 +197,7 @@ still works. `run`, `render` and `play` also accept a CUE path in place of
 the game-data directory.
 
 An official update file overrides the game's copy of the same file. The
-nearest copy wins: a file beside the CUE or executable, then one in
+nearest copy wins: a file beside the CUE, then one in
 `GAMEDATA`, then the disc. The same applies to a complete `GAMEDATA`
 folder: an update beside it replaces its file. Modification
 times do not decide which file wins. Complete names are matched, including

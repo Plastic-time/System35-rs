@@ -27,19 +27,21 @@ usage: system35 ald list <file.ald>...
        system35 ald extract <file.ald>... <out-dir> [--name <entry> | --link <index>]
        system35 sco disasm <file.ald>... [--name <page> | --link <index>] [--encoding <code-page>]
        system35 sco text <file.ald>... [--encoding <code-page>]
-       system35 run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]
+       system35 run <game> [--choices 1,2,1] [--max-lines N] [--trace]
                     [--seed N] [--clock-baseline N] [--step-limit N] [--encoding <code-page>]
                     [--desktop W,H,BPP] [--input <file>] [--music <cue-or-directory>]
-       system35 render <game-data-dir> --at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT]
+       system35 render <game> --at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT]
                        --out <file.png> [--input <file>] [--choices 1,2,1] [--font <face>]
                        [--highlight N] [--trace] [--music <cue-or-directory>]
                        [--seed N] [--clock-baseline N] [--step-limit N]
-       system35 play <game-data-dir> [--font <face>] [--seed N] [--input <file>]
+       system35 play <game> [--font <face>] [--seed N] [--input <file>]
                      [--clock-baseline N] [--step-limit N] [--runtime <SYSTEM35.EXE>] [--trace]
                      [--music <cue-or-directory>]
                      [--at title|message:N|choice:N|pc:P:0xOFFSET[:VISIT] --out <file.png>]
 
-With no arguments, start play in the current game or beside the executable.
+<game> is a game folder, a folder with GAMEDATA, or a CUE sheet with the game's
+data track. With no arguments, start play in the current game or beside the
+executable.
 Supply all volumes referenced by a set (for example GA and GB).
 Volume slots come from the final filename letter: A=1, B=2, ..., Z=26.
 List columns: link (zero-based), volume, name (Shift-JIS), size, offset,
