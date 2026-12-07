@@ -5,11 +5,12 @@
 A Rust reimplementation of AliceSoft's System 3.5 visual novel engine, starting
 with 鬼畜王ランス (Kichikuou Rance, 1996).
 
-**Status:** M3 graphics done. Windows `play` opens a
+**Status:** M4 audio done. Windows `play` opens a
 resizable window with mouse input, timed palette fades, reveals and waits.
-Audio work adds WAV effects and music from a player's disc image or numbered
-ripped tracks, discovered automatically. Running without arguments starts
-the game in the current folder or beside the executable.
+It plays the game's WAV effects and the CD music from the player's own disc
+image or ripped tracks, found automatically, with no mounted drive or other
+program. Double-clicking the executable beside the game's files starts the
+game; see [starting without arguments](docs/cli.md).
 The CLI also lists and extracts ALD sets, disassembles SCO pages and runs
 scenarios in the terminal. Both Japanese sets reach the first menu and one
 subsequent turn. `render` writes indexed PNG frames with native GDI text.
@@ -37,7 +38,7 @@ The desktop dependency is optional; headless builds use `--no-default-features`.
 2. **M1 scenarios (done)**: decode SCO pages, disassemble and re-encode.
 3. **M2 text VM (done)**: run a scenario in the terminal, print lines, take choices.
 4. **M3 graphics (done)**: indexed rendering, fonts, Windows input and timed drawing.
-5. **M4 audio (in progress)**: PCM effects, CD tracks, ripped music and software mixing.
+5. **M4 audio (done)**: PCM effects, CD tracks, ripped music and software mixing.
 6. **M5 saves, menus, settings.**
 7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
 
@@ -159,3 +160,7 @@ company. System 3.5 and all game titles belong to their respective owners.
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT](LICENSE-MIT) at your option.
+
+The executable includes
+[Symphonia](https://github.com/pdeljanov/Symphonia) for FLAC, Ogg Vorbis and
+MP3 music, which is licensed under the Mozilla Public License 2.0.
