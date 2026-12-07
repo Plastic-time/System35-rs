@@ -433,7 +433,9 @@ fn identifier(bytes: &[u8], encoding: NameEncoding) -> Result<Vec<u8>, Error> {
             return Err(Error::Malformed("odd Joliet identifier"));
         }
         let words: Vec<_> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|w| u16::from_be_bytes([w[0], w[1]]))
             .collect();
         if words.iter().any(|w| (0xd800..=0xdfff).contains(w)) {

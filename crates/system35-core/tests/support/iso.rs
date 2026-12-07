@@ -85,7 +85,7 @@ pub fn descriptor(out: &mut [u8], kind: u8, blocks: u32, root: u32) {
 }
 pub fn raw(cooked: &[u8], leading: usize, audio: usize) -> Vec<u8> {
     let mut out = vec![0x55; (leading + cooked.len() / 2048 + audio) * 2352];
-    for (i, block) in cooked.chunks_exact(2048).enumerate() {
+    for (i, block) in cooked.as_chunks::<2048>().0.iter().enumerate() {
         let at = (leading + i) * 2352;
         out[at..at + 16].fill(0);
         out[at + 15] = 1;

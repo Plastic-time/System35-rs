@@ -169,9 +169,90 @@ fn directory_cycles_sizes_and_depth_are_bounded() {
         );
     }
     assert!(matches!(
-        open(image, false),
+        open(image.clone(), false),
         Err(Error::Limit("directory depth"))
     ));
+    image[52 * 2048..53 * 2048].fill(0);
+    assert_eq!(open(image, false).unwrap().entries.len(), 32);
+}
+
+#[test]
+fn directory_allocation_and_entry_limits_accept_the_boundary_and_refuse_the_next() {
+    use system35_core::iso9660::{MAX_DIRECTORY_BYTES, MAX_ENTRIES};
+    // A virtual zero tail keeps the fixture small while exposing a real
+    // logical volume large enough for the declared directory extent.
+    struct Sparse {
+        prefix: Vec<u8>,
+        at: u64,
+        length: u64,
+    }
+    impl Read for Sparse {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let count = (out.len() as u64).min(self.length - self.at) as usize;
+            out[..count].fill(0);
+            if self.at < self.prefix.len() as u64 {
+                let n = count.min(self.prefix.len() - self.at as usize);
+                out[..n].copy_from_slice(&self.prefix[self.at as usize..self.at as usize + n]);
+            }
+            self.at += count as u64;
+            Ok(count)
+        }
+    }
+    impl Seek for Sparse {
+        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+            self.at = match from {
+                SeekFrom::Start(n) => n,
+                SeekFrom::End(0) => self.length,
+                _ => unreachable!(),
+            };
+            Ok(self.at)
+        }
+    }
+    for length in [MAX_DIRECTORY_BYTES, MAX_DIRECTORY_BYTES + 2048] {
+        let total = 20 * 2048 + length;
+        let mut prefix = fixture::image(&[], false);
+        fixture::number32(
+            &mut prefix[16 * 2048 + 80..16 * 2048 + 88],
+            (total / 2048) as u32,
+        );
+        fixture::number32(&mut prefix[16 * 2048 + 166..16 * 2048 + 174], length as u32);
+        // An empty root, with no directory aliases inside the sparse tail.
+        prefix[20 * 2048..].fill(0);
+        let result = Image::read(&mut Sparse {
+            prefix,
+            at: 0,
+            length: total,
+        });
+        if length == MAX_DIRECTORY_BYTES {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::Limit("directory bytes"))));
+        }
+    }
+    let file = fixture::record(b"FILE;1", 0, 0, false);
+    let per_block = 2048 / file.len();
+    for count in [MAX_ENTRIES, MAX_ENTRIES + 1] {
+        let directory_blocks = count.div_ceil(per_block);
+        let blocks = 20 + directory_blocks;
+        let mut bytes = vec![0; blocks * 2048];
+        fixture::descriptor(&mut bytes[16 * 2048..17 * 2048], 1, blocks as u32, 20);
+        fixture::number32(
+            &mut bytes[16 * 2048 + 166..16 * 2048 + 174],
+            (directory_blocks * 2048) as u32,
+        );
+        bytes[17 * 2048] = 255;
+        bytes[17 * 2048 + 1..17 * 2048 + 7].copy_from_slice(b"CD001\x01");
+        for index in 0..count {
+            let at = (20 + index / per_block) * 2048 + index % per_block * file.len();
+            bytes[at..at + file.len()].copy_from_slice(&file);
+        }
+        let result = open(bytes, false);
+        if count == MAX_ENTRIES {
+            assert_eq!(result.unwrap().entries.len(), count);
+        } else {
+            assert!(matches!(result, Err(Error::Limit("directory entries"))));
+        }
+    }
 }
 #[test]
 fn descriptor_terminators_byte_orders_block_sizes_and_joliet_names_are_checked() {
