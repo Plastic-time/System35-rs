@@ -155,7 +155,7 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
     let submitted = fs::read_to_string(capture.join("submissions.tsv")).unwrap();
     assert!(submitted.contains("Some(Effect(1))"), "{submitted}");
     assert!(submitted.contains("Some(Cd(2))"), "{submitted}");
-    let mut pcm: Vec<_> = fs::read_dir(&capture)
+    let pcm: Vec<_> = fs::read_dir(&capture)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| {
@@ -164,14 +164,18 @@ fn disc_only_no_argument_start_reads_runtime_and_audio_without_extracting_files(
         })
         .map(|p| fs::read(p).unwrap())
         .collect();
-    pcm.sort_by_key(Vec::len);
-    // The one-sector CD track loops while the quit question is open. Its
-    // submission count depends on scheduling; every submitted copy must match.
+    // Both tiny voices can be submitted again while the quit question is
+    // open. Verify every source buffer, independently of its submission count.
     assert!(pcm.len() >= 2);
-    assert_eq!(pcm[0], [0, 128, 255, 64, 1, 2, 3, 4]);
-    for cd in &pcm[1..] {
-        assert_eq!(cd.len(), 2352);
-        assert!(cd.iter().all(|b| *b == 0x11));
+    assert!(pcm.iter().any(|p| p == &[0, 128, 255, 64, 1, 2, 3, 4]));
+    assert!(pcm.iter().any(|p| p.len() == 2352));
+    for source in &pcm {
+        if source.len() == 8 {
+            assert_eq!(source, &[0, 128, 255, 64, 1, 2, 3, 4]);
+        } else {
+            assert_eq!(source.len(), 2352);
+            assert!(source.iter().all(|b| *b == 0x11));
+        }
     }
     assert_eq!(fs::read_dir(&disc).unwrap().count(), 4);
     let save_dir = disc.join("savedata");
