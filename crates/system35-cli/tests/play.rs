@@ -42,6 +42,28 @@ mod support;
 
 #[cfg(windows)]
 #[test]
+fn only_a_testing_build_plays_under_a_test_desktop() {
+    if cfg!(feature = "testing") {
+        eprintln!("SKIP release-build guard: this is a testing build");
+        return;
+    }
+    // The guard runs before any game file is read, window opened or device used.
+    let output = Command::new(
+        std::env::var_os("SYSTEM35_PLAY_TEST_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_system35").into()),
+    )
+    .arg("play")
+    .arg(std::env::temp_dir().join("system35-no-such-game"))
+    .env("SYSTEM35_TEST_DESKTOP", "unused")
+    .output()
+    .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("requires a testing build"), "{stderr}");
+}
+
+#[cfg(windows)]
+#[test]
 fn play_opens_a_window_runs_the_vm_and_closes_on_halt() {
     use std::fs;
     if !cfg!(feature = "testing") || std::env::var_os("SYSTEM35_TEST_DESKTOP").is_none() {

@@ -721,6 +721,12 @@ pub fn run(args: &[OsString]) -> Result<u8> {
     {
         return Err("--out requires a .png filename".into());
     }
+    // Only a testing build honors an isolated test desktop and captures audio.
+    // Any other build started by a test would use the real desktop and device.
+    #[cfg(not(feature = "testing"))]
+    if std::env::var_os("SYSTEM35_TEST_DESKTOP").is_some() {
+        return Err("SYSTEM35_TEST_DESKTOP requires a testing build; this build would use the real desktop and sound device".into());
+    }
     let output = out.map(|out| Output::create(Path::new(out))).transpose()?;
     let mut output = output;
     let mut scenarios = input::game_set(Path::new(directory), b'S')?;
