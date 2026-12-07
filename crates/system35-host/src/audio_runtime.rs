@@ -318,7 +318,10 @@ fn validate_pcm(pcm: &Pcm) -> io::Result<()> {
         || pcm.sample_rate > 192_000
         || !matches!(pcm.channels, 1 | 2)
         || !matches!(pcm.bits_per_sample, 8 | 16 | 24 | 32)
-        || !pcm.data.len().is_multiple_of(usize::from(pcm.block_align().max(1)))
+        || !pcm
+            .data
+            .len()
+            .is_multiple_of(usize::from(pcm.block_align().max(1)))
         || pcm.frame_count() == 0
         || pcm.data.len() as u64 > system35_core::audio::MAX_PCM_BYTES
     {
@@ -359,8 +362,17 @@ impl AudioRuntime {
         self.send(Message::Prepare(event, sender))?;
         match receiver.recv_timeout(Duration::from_secs(30)) {
             Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, "audio replacement preparation timed out")),
-            Err(mpsc::RecvTimeoutError::Disconnected) => { self.finish()?; Err(io::Error::new(io::ErrorKind::BrokenPipe, "audio worker stopped before replacement preparation")) }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "audio replacement preparation timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.finish()?;
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "audio worker stopped before replacement preparation",
+                ))
+            }
         }
     }
     pub fn start(sink: Box<dyn OutputSink>, loader: Loader) -> io::Result<Self> {
@@ -402,13 +414,19 @@ impl AudioRuntime {
         match receiver.recv_timeout(Duration::from_secs(30)) {
             Ok(result) => result?,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "audio synchronization timed out"));
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "audio synchronization timed out",
+                ));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // The receiver can close just before the worker publishes its
                 // error. Joining closes that race and preserves the cause.
                 self.finish()?;
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "audio worker stopped before synchronization"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "audio worker stopped before synchronization",
+                ));
             }
         }
         self.check()
@@ -544,7 +562,10 @@ fn work(
                     sink.reset()?;
                     queued = 0;
                     mixer.apply(event, None)?;
-                    shared.lock().map_err(|_| io::Error::other("audio state lock poisoned"))?.snapshot = mixer.snapshot(mixer.position);
+                    shared
+                        .lock()
+                        .map_err(|_| io::Error::other("audio state lock poisoned"))?
+                        .snapshot = mixer.snapshot(mixer.position);
                     let _ = answer.send(Ok(()));
                 }
                 Message::Flush(answer) => {
@@ -564,14 +585,19 @@ fn work(
                     }
                     // Native SP/SQ close the previous effect before loading.
                     // Rewind only queued frames, preserving the other voice.
-                    if matches!(event.action, Action::Play | Action::Stop | Action::Volume | Action::Fade)
-                        || (event.action == Action::Configure && event.command.bytes() == b"SL") {
+                    if matches!(
+                        event.action,
+                        Action::Play | Action::Stop | Action::Volume | Action::Fade
+                    ) || (event.action == Action::Configure && event.command.bytes() == b"SL")
+                    {
                         queued = sink.queued_frames()?;
                         playhead = mixer.position.saturating_sub(queued);
                         sink.reset()?;
                         queued = 0;
                         mixer.set_position(playhead);
-                        if event.action == Action::Play { mixer.apply(event, None)?; }
+                        if event.action == Action::Play {
+                            mixer.apply(event, None)?;
+                        }
                     }
                     let pcm = if matches!(event.action, Action::Play | Action::Preload)
                         && event.available
@@ -579,7 +605,9 @@ fn work(
                         if let Some(source) = event.source {
                             if let Some((_, pcm)) = cache.iter().find(|(key, _)| *key == source) {
                                 Some(pcm.clone())
-                            } else if let Some(pcm) = load_while_playing(loader, source, sink, &mut mixer, shared, stop)? {
+                            } else if let Some(pcm) =
+                                load_while_playing(loader, source, sink, &mut mixer, shared, stop)?
+                            {
                                 validate_pcm(&pcm)?;
                                 let pcm = Arc::new(pcm);
                                 if !matches!(source, Source::Cd(_)) && pcm.data.len() <= CACHE_BYTES
@@ -606,7 +634,9 @@ fn work(
                     if event.action == Action::Play {
                         queued = sink.queued_frames()?;
                         playhead = mixer.position.saturating_sub(queued);
-                        if queued != 0 { sink.reset()?; }
+                        if queued != 0 {
+                            sink.reset()?;
+                        }
                         queued = 0;
                         mixer.set_position(playhead);
                         if !mixer.has_voices() {
@@ -633,7 +663,12 @@ fn work(
     Ok(())
 }
 
-fn feed(sink: &mut dyn OutputSink, mixer: &mut Mixer, queued: u64, output: &mut [[i16; 2]; CHUNK_FRAMES]) -> io::Result<()> {
+fn feed(
+    sink: &mut dyn OutputSink,
+    mixer: &mut Mixer,
+    queued: u64,
+    output: &mut [[i16; 2]; CHUNK_FRAMES],
+) -> io::Result<()> {
     if mixer.has_voices() && queued < TARGET_QUEUED_FRAMES {
         let count = (TARGET_QUEUED_FRAMES - queued).min(CHUNK_FRAMES as u64) as usize;
         let before = mixer.position;
@@ -652,24 +687,47 @@ fn feed(sink: &mut dyn OutputSink, mixer: &mut Mixer, queued: u64, output: &mut 
 
 /// Keep the unaffected voice supplied while synchronous source I/O completes.
 /// Requests stay ordered; a status barrier waits for the replacement to load.
-fn load_while_playing(loader: &mut Loader, source: Source, sink: &mut dyn OutputSink, mixer: &mut Mixer, shared: &Mutex<Shared>, stop: &AtomicBool) -> io::Result<Option<Pcm>> {
+fn load_while_playing(
+    loader: &mut Loader,
+    source: Source,
+    sink: &mut dyn OutputSink,
+    mixer: &mut Mixer,
+    shared: &Mutex<Shared>,
+    stop: &AtomicBool,
+) -> io::Result<Option<Pcm>> {
     thread::scope(|scope| {
-        let loading = thread::Builder::new().name("system35-audio-load".into()).spawn_scoped(scope, move || loader(source))?;
+        let loading = thread::Builder::new()
+            .name("system35-audio-load".into())
+            .spawn_scoped(scope, move || loader(source))?;
         let mut output = [[0; 2]; CHUNK_FRAMES];
         while !loading.is_finished() {
             if !stop.load(Ordering::Acquire) {
                 let queued = sink.queued_frames()?;
-                if queued > MAX_QUEUED_FRAMES { return Err(io::Error::new(io::ErrorKind::InvalidData, "audio sink queue exceeds half a second")); }
+                if queued > MAX_QUEUED_FRAMES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "audio sink queue exceeds half a second",
+                    ));
+                }
                 let playhead = mixer.position.saturating_sub(queued);
                 for (event, pcm) in mixer.notifications(playhead)? {
                     sink.event(&event)?;
-                    if event.action == Action::Repeat && !matches!(event.source, Some(Source::Cd(_))) { sink.source(&event, &pcm)?; }
+                    if event.action == Action::Repeat
+                        && !matches!(event.source, Some(Source::Cd(_)))
+                    {
+                        sink.source(&event, &pcm)?;
+                    }
                 }
-                shared.lock().map_err(|_| io::Error::other("audio state lock poisoned"))?.snapshot = mixer.snapshot(playhead);
+                shared
+                    .lock()
+                    .map_err(|_| io::Error::other("audio state lock poisoned"))?
+                    .snapshot = mixer.snapshot(playhead);
                 feed(sink, mixer, queued, &mut output)?;
             }
             thread::sleep(Duration::from_millis(1));
         }
-        loading.join().map_err(|_| io::Error::other("audio source loader panicked"))?
+        loading
+            .join()
+            .map_err(|_| io::Error::other("audio source loader panicked"))?
     })
 }

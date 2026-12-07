@@ -134,7 +134,9 @@ pub trait Host {
     }
     fn audio_trace(&mut self, _: &audio::Trace) {}
     /// Cut a replaced voice before the host performs source metadata I/O.
-    fn audio_prepare(&mut self, _: &audio::Trace) -> Result<(), ErrorKind> { Ok(()) }
+    fn audio_prepare(&mut self, _: &audio::Trace) -> Result<(), ErrorKind> {
+        Ok(())
+    }
     fn audio_status(&mut self) -> Result<Option<audio::LiveStatus>, ErrorKind> {
         Ok(None)
     }
@@ -391,7 +393,9 @@ impl Vm {
             page: self.page,
             offset: self.offset.unwrap_or(page.header.header_size),
         };
-        self.audio.synchronize(host).map_err(|kind| Error { location, kind })?;
+        self.audio
+            .synchronize(host)
+            .map_err(|kind| Error { location, kind })?;
         self.step_inner(page, host, location)
             .map_err(|kind| Error { location, kind })
     }

@@ -50,7 +50,9 @@ impl Host for AudioHost {
         }))
     }
     fn audio_trace(&mut self, trace: &Trace) {
-        if trace.action == Action::Play { self.playing = true; }
+        if trace.action == Action::Play {
+            self.playing = true;
+        }
         self.traces.push(*trace);
     }
     fn audio_prepare(&mut self, _: &Trace) -> Result<(), ErrorKind> {
@@ -59,7 +61,14 @@ impl Host for AudioHost {
     }
     fn audio_status(&mut self) -> Result<Option<system35_core::vm::audio::LiveStatus>, ErrorKind> {
         use system35_core::vm::audio::{LiveStatus, MusicStatus};
-        Ok(self.live.then_some(LiveStatus { music: self.playing.then_some(MusicStatus { physical_track: 2, position_75hz: 0, remaining_repeats: Some(1) }), effect_elapsed_ms: None }))
+        Ok(self.live.then_some(LiveStatus {
+            music: self.playing.then_some(MusicStatus {
+                physical_track: 2,
+                position_75hz: 0,
+                remaining_repeats: Some(1),
+            }),
+            effect_elapsed_ms: None,
+        }))
     }
 }
 
@@ -328,12 +337,27 @@ fn live_queries_use_consumed_frames_and_preserve_the_requested_music_number() {
     struct Live(AudioHost);
     impl Host for Live {
         fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
-        fn ticks(&self) -> u32 { self.0.ticks() }
-        fn advance(&mut self, ms: u32) { self.0.advance(ms); }
-        fn random(&mut self, _: u16) -> u16 { 1 }
-        fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> { self.0.audio_source(source) }
+        fn ticks(&self) -> u32 {
+            self.0.ticks()
+        }
+        fn advance(&mut self, ms: u32) {
+            self.0.advance(ms);
+        }
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> {
+            self.0.audio_source(source)
+        }
         fn audio_status(&mut self) -> Result<Option<LiveStatus>, ErrorKind> {
-            Ok(Some(LiveStatus { music: Some(MusicStatus { physical_track: 5, position_75hz: 91, remaining_repeats: Some(2) }), effect_elapsed_ms: Some(70000) }))
+            Ok(Some(LiveStatus {
+                music: Some(MusicStatus {
+                    physical_track: 5,
+                    position_75hz: 91,
+                    remaining_repeats: Some(2),
+                }),
+                effect_elapsed_ms: Some(70000),
+            }))
         }
     }
     let bytes = page(b"SS\x41\x7fSC\x8a\x7fSR\x40\x7f\x94\x7fSU\x9e\x7f\x9e\x7fZZ\0");
@@ -341,7 +365,12 @@ fn live_queries_use_consumed_frames_and_preserve_the_requested_music_number() {
     let mut vm = Vm::new(100).unwrap();
     let mut host = Live(AudioHost::default());
     while vm.step(&decoded, &mut host).unwrap() != Event::Halt {}
-    assert_eq!((10..14).map(|at| vm.variable(at).unwrap()).collect::<Vec<_>>(), [4, 0, 1, 16]);
+    assert_eq!(
+        (10..14)
+            .map(|at| vm.variable(at).unwrap())
+            .collect::<Vec<_>>(),
+        [4, 0, 1, 16]
+    );
     assert_eq!((vm.variable(20).unwrap(), vm.variable(21).unwrap()), (1, 2));
     assert_eq!(vm.variable(30).unwrap(), 70000_u32 as u16);
 }
@@ -349,25 +378,48 @@ fn live_queries_use_consumed_frames_and_preserve_the_requested_music_number() {
 #[test]
 fn a_consumed_voice_prevents_restart_while_output_trails_the_vm_clock() {
     use system35_core::vm::audio::{LiveStatus, MusicStatus};
-    struct Live { clock: AudioHost, playing: bool }
+    struct Live {
+        clock: AudioHost,
+        playing: bool,
+    }
     impl Host for Live {
         fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
-        fn ticks(&self) -> u32 { self.clock.ticks() }
-        fn advance(&mut self, ms: u32) { self.clock.advance(ms); }
-        fn random(&mut self, _: u16) -> u16 { 1 }
-        fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> { self.clock.audio_source(source) }
+        fn ticks(&self) -> u32 {
+            self.clock.ticks()
+        }
+        fn advance(&mut self, ms: u32) {
+            self.clock.advance(ms);
+        }
+        fn random(&mut self, _: u16) -> u16 {
+            1
+        }
+        fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> {
+            self.clock.audio_source(source)
+        }
         fn audio_trace(&mut self, trace: &Trace) {
-            if trace.action == Action::Play { self.playing = true; }
+            if trace.action == Action::Play {
+                self.playing = true;
+            }
             self.clock.audio_trace(trace);
         }
         fn audio_status(&mut self) -> Result<Option<LiveStatus>, ErrorKind> {
-            Ok(Some(LiveStatus { music: self.playing.then_some(MusicStatus { physical_track: 2, position_75hz: 0, remaining_repeats: Some(1) }), effect_elapsed_ms: None }))
+            Ok(Some(LiveStatus {
+                music: self.playing.then_some(MusicStatus {
+                    physical_track: 2,
+                    position_75hz: 0,
+                    remaining_repeats: Some(1),
+                }),
+                effect_elapsed_ms: None,
+            }))
         }
     }
     let bytes = page(b"SL\x41\x7fSS\x41\x7fY\x43\x7f\x41\x7fSS\x41\x7fZZ\0");
     let decoded = ExecutablePage::decode(&bytes).unwrap();
     let mut vm = Vm::new(100).unwrap();
-    let mut host = Live { clock: AudioHost::default(), playing: false };
+    let mut host = Live {
+        clock: AudioHost::default(),
+        playing: false,
+    };
     while vm.step(&decoded, &mut host).unwrap() != Event::Halt {}
     assert_eq!(host.clock.loads, [Source::Cd(2)]);
     let last = host.clock.traces.last().unwrap();
@@ -376,8 +428,14 @@ fn a_consumed_voice_prevents_restart_while_output_trails_the_vm_clock() {
 
 #[test]
 fn queued_music_keeps_its_source_request_and_new_repeat_setting() {
-    let mut host = AudioHost { live: true, ..AudioHost::default() };
-    let vm = run(b"SL\x41\x7fSS\x01\x01\x7fY\x43\x7f\x41\x7fSR\x40\x7f\x94\x7fSL\x43\x7fZZ\0", &mut host);
+    let mut host = AudioHost {
+        live: true,
+        ..AudioHost::default()
+    };
+    let vm = run(
+        b"SL\x41\x7fSS\x01\x01\x7fY\x43\x7f\x41\x7fSR\x40\x7f\x94\x7fSL\x43\x7fZZ\0",
+        &mut host,
+    );
     assert_eq!(vm.variable(20).unwrap(), 257);
     assert_eq!(vm.audio().music, 257);
     assert!(!host.traces.iter().any(|trace| trace.action == Action::End));
@@ -398,8 +456,21 @@ fn sc_reports_the_physical_track_while_sr_keeps_the_complete_request() {
 fn a_clock_jump_reports_each_repeat_before_the_final_end() {
     let mut host = AudioHost::default();
     run(b"SL\x43\x7fSS\x41\x7fY\x43\x7f\x42\x7fZZ\0", &mut host);
-    let events: Vec<_> = host.traces.iter().filter(|trace| matches!(trace.action, Action::Play | Action::Repeat | Action::End)).map(|trace| (trace.action, trace.milliseconds, trace.repeats)).collect();
-    assert_eq!(events, [(Action::Play, 2, 3), (Action::Repeat, 12, 2), (Action::Repeat, 22, 1), (Action::End, 32, 0)]);
+    let events: Vec<_> = host
+        .traces
+        .iter()
+        .filter(|trace| matches!(trace.action, Action::Play | Action::Repeat | Action::End))
+        .map(|trace| (trace.action, trace.milliseconds, trace.repeats))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (Action::Play, 2, 3),
+            (Action::Repeat, 12, 2),
+            (Action::Repeat, 22, 1),
+            (Action::End, 32, 0)
+        ]
+    );
 }
 
 #[test]
@@ -408,8 +479,15 @@ fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
     // A one-millisecond voice would otherwise emit over 65,536 callbacks.
     let decoded = ExecutablePage::decode(&bytes).unwrap();
     let mut vm = Vm::new(100).unwrap();
-    let mut host = AudioHost { frames: 1, ..AudioHost::default() };
-    let error = loop { if let Err(error) = vm.step(&decoded, &mut host) { break error; } };
+    let mut host = AudioHost {
+        frames: 1,
+        ..AudioHost::default()
+    };
+    let error = loop {
+        if let Err(error) = vm.step(&decoded, &mut host) {
+            break error;
+        }
+    };
     assert_eq!(error.kind, ErrorKind::Bounds("audio notification burst"));
     assert!(host.traces.len() < 10);
 }
@@ -417,6 +495,14 @@ fn an_excessive_infinite_notification_burst_returns_a_bounded_error() {
 #[test]
 fn replacement_preparation_precedes_metadata_but_preload_does_not_cut_a_voice() {
     let mut host = AudioHost::default();
-    run(b"SP\x41\x7f\x40\x7fSM\x42\x7fSQ\x41\x7f\x42\x7f\x41\x7fSS\x41\x7fSS\x41\x7fZZ\0", &mut host);
-    assert_eq!(host.operations, ["prepare", "load", "load", "prepare", "load", "prepare", "load"]);
+    run(
+        b"SP\x41\x7f\x40\x7fSM\x42\x7fSQ\x41\x7f\x42\x7f\x41\x7fSS\x41\x7fSS\x41\x7fZZ\0",
+        &mut host,
+    );
+    assert_eq!(
+        host.operations,
+        [
+            "prepare", "load", "load", "prepare", "load", "prepare", "load"
+        ]
+    );
 }

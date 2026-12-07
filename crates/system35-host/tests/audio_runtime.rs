@@ -341,9 +341,13 @@ fn a_barrier_keeps_the_decode_error_when_the_worker_exits_before_answering() {
         Box::new(move |_| {
             entered.send(()).unwrap();
             failed.recv().unwrap();
-            Err(io::Error::new(io::ErrorKind::InvalidData, "synthetic decoder failure"))
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "synthetic decoder failure",
+            ))
         }),
-    ).unwrap();
+    )
+    .unwrap();
     runtime.submit(event(Source::Effect(1), 1)).unwrap();
     loading.recv_timeout(Duration::from_secs(2)).unwrap();
     let unblock = thread::spawn(move || {
@@ -353,7 +357,10 @@ fn a_barrier_keeps_the_decode_error_when_the_worker_exits_before_answering() {
     let error = runtime.flush().unwrap_err();
     unblock.join().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
-    assert!(error.to_string().contains("synthetic decoder failure"), "{error}");
+    assert!(
+        error.to_string().contains("synthetic decoder failure"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -361,13 +368,18 @@ fn a_replacement_discards_the_previous_effect_queue_before_loading() {
     let state = Arc::new(Mutex::new(Captured::default()));
     let (entered, waiting) = std::sync::mpsc::sync_channel(1);
     let (pending_release, gate) = std::sync::mpsc::sync_channel(1);
-    let mut runtime = AudioRuntime::start(Box::new(Capture(state.clone())), Box::new(move |source| {
-        if source == Source::Effect(2) {
-            entered.send(()).unwrap();
-            gate.recv().map_err(|_| io::Error::other("loader gate closed"))?;
-        }
-        Ok(Some(pcm(&[1000; 10000])))
-    })).unwrap();
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(move |source| {
+            if source == Source::Effect(2) {
+                entered.send(()).unwrap();
+                gate.recv()
+                    .map_err(|_| io::Error::other("loader gate closed"))?;
+            }
+            Ok(Some(pcm(&[1000; 10000])))
+        }),
+    )
+    .unwrap();
     // Drop this sender before Runtime on an assertion failure.
     let release = pending_release;
     runtime.submit(event(Source::Effect(1), 0)).unwrap();
@@ -376,7 +388,10 @@ fn a_replacement_discards_the_previous_effect_queue_before_loading() {
     let before = state.lock().unwrap().resets;
     runtime.submit(event(Source::Effect(2), 0)).unwrap();
     waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-    let observed = { let state = state.lock().unwrap(); (state.queued, state.resets) };
+    let observed = {
+        let state = state.lock().unwrap();
+        (state.queued, state.resets)
+    };
     release.send(()).unwrap();
     runtime.flush().unwrap();
     runtime.finish().unwrap();
@@ -388,13 +403,22 @@ fn music_continues_while_a_replacement_effect_is_loading() {
     let state = Arc::new(Mutex::new(Captured::default()));
     let (entered, waiting) = std::sync::mpsc::sync_channel(1);
     let (pending_release, gate) = std::sync::mpsc::sync_channel(1);
-    let mut runtime = AudioRuntime::start(Box::new(Capture(state.clone())), Box::new(move |source| {
-        if source == Source::Effect(2) {
-            entered.send(()).unwrap();
-            gate.recv().map_err(|_| io::Error::other("loader gate closed"))?;
-        }
-        Ok(Some(pcm(&[if matches!(source, Source::Cd(_)) { 1000 } else { 2000 }; 10000])))
-    })).unwrap();
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(move |source| {
+            if source == Source::Effect(2) {
+                entered.send(()).unwrap();
+                gate.recv()
+                    .map_err(|_| io::Error::other("loader gate closed"))?;
+            }
+            Ok(Some(pcm(&[if matches!(source, Source::Cd(_)) {
+                1000
+            } else {
+                2000
+            }; 10000])))
+        }),
+    )
+    .unwrap();
     let release = pending_release;
     runtime.submit(event(Source::Cd(2), 0)).unwrap();
     runtime.flush().unwrap();
@@ -415,7 +439,11 @@ fn music_continues_while_a_replacement_effect_is_loading() {
 #[test]
 fn preparation_cuts_a_voice_before_external_metadata_work_without_emitting_a_command() {
     let state = Arc::new(Mutex::new(Captured::default()));
-    let mut runtime = AudioRuntime::start(Box::new(Capture(state.clone())), Box::new(|_| Ok(Some(pcm(&[1000; 10000]))))).unwrap();
+    let mut runtime = AudioRuntime::start(
+        Box::new(Capture(state.clone())),
+        Box::new(|_| Ok(Some(pcm(&[1000; 10000])))),
+    )
+    .unwrap();
     runtime.submit(event(Source::Effect(1), 0)).unwrap();
     runtime.flush().unwrap();
     wait_for(|| state.lock().unwrap().queued == 2205);
