@@ -7,8 +7,20 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Memory::{
-    MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_WRITECOPY, VirtualProtect, VirtualQuery,
 };
+
+/// The MessageBeep thunk must be readable code.
+const CODE: &[PAGE_PROTECTION_FLAGS] = &[
+    PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY,
+];
+/// The import slot must be a readable data page: making it writable for the
+/// replacement then never removes execute access from code.
+const DATA: &[PAGE_PROTECTION_FLAGS] = &[PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY];
 
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 pub(super) fn count() -> usize {
@@ -24,13 +36,18 @@ fn unsupported() -> Error {
         code: 0,
     }
 }
-fn mapped(address: usize, length: usize) -> Result<(), Error> {
+/// Accept only a committed region with one of `allowed` protections and no
+/// guard page that covers the whole span, before any read through it.
+fn mapped(address: usize, length: usize, allowed: &[PAGE_PROTECTION_FLAGS]) -> Result<(), Error> {
     let mut info = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: VirtualQuery only queries this process's mapping; info is a
     // correctly sized writable stack value and no pointer is retained.
     let n = unsafe { VirtualQuery(address as *const _, &mut info, std::mem::size_of_val(&info)) };
     let end = address.checked_add(length).ok_or_else(unsupported)?;
     if n == 0
+        || info.State != MEM_COMMIT
+        || info.Protect & PAGE_GUARD != 0
+        || !allowed.contains(&(info.Protect & 0xff))
         || end
             > (info.BaseAddress as usize)
                 .checked_add(info.RegionSize)
@@ -55,7 +72,7 @@ fn install() -> Result<(), Error> {
             GetProcAddress(native, c"NtUserMessageBeep".as_ptr().cast()).ok_or_else(unsupported)?;
         (beep as usize, native as usize)
     };
-    mapped(beep, 12)?;
+    mapped(beep, 12, CODE)?;
     // SAFETY: the OS export and its 12-byte mapped span were checked above.
     let code = unsafe { std::slice::from_raw_parts(beep as *const u8, 12) };
     // The observed x64 and x86 exports are import thunks. Unknown forms fail
@@ -75,7 +92,7 @@ fn install() -> Result<(), Error> {
     if !slot.is_multiple_of(std::mem::align_of::<usize>()) {
         return Err(unsupported());
     }
-    mapped(slot, std::mem::size_of::<usize>())?;
+    mapped(slot, std::mem::size_of::<usize>(), DATA)?;
     // SAFETY: this is the aligned, mapped pointer slot selected by the checked
     // OS thunk. Its target must be exactly the expected win32u export.
     if unsafe { (slot as *const usize).read_volatile() } != expected {
@@ -107,4 +124,47 @@ fn install() -> Result<(), Error> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree,
+    };
+
+    /// Allocate, query and free pages only; nothing is dereferenced.
+    fn region(kind: u32, protection: PAGE_PROTECTION_FLAGS) -> usize {
+        // SAFETY: a fresh private allocation in this process.
+        let address = unsafe { VirtualAlloc(null(), 4096, kind, protection) };
+        assert!(!address.is_null());
+        address as usize
+    }
+    fn release(address: usize) {
+        // SAFETY: the address came from VirtualAlloc above.
+        assert_ne!(unsafe { VirtualFree(address as *mut _, 0, MEM_RELEASE) }, 0);
+    }
+
+    #[test]
+    fn unreadable_guard_and_wrong_kind_pages_are_refused_before_a_read() {
+        let commit = MEM_RESERVE | MEM_COMMIT;
+        for (kind, protection) in [
+            (MEM_RESERVE, PAGE_READWRITE),
+            (commit, PAGE_NOACCESS),
+            (commit, PAGE_READWRITE | PAGE_GUARD),
+            (commit, PAGE_EXECUTE_READ),
+        ] {
+            let address = region(kind, protection);
+            assert!(
+                mapped(address, 8, DATA).is_err(),
+                "{kind:#x} {protection:#x}"
+            );
+            release(address);
+        }
+        let address = region(commit, PAGE_READWRITE);
+        assert!(mapped(address, 8, DATA).is_ok());
+        assert!(mapped(address, 8, CODE).is_err());
+        assert!(mapped(address + 4090, 8, DATA).is_err());
+        release(address);
+    }
 }
