@@ -246,3 +246,22 @@ interleaves other inputs as bytes and has a mono fallback if its malformed
 stereo format is rejected by the driver. That device-dependent fallback
 is not reproduced; the scenario's ordinary `SQ` inputs fit the supported
 subset. Device loss/recovery and endpoint listening remain unmeasured.
+
+Further known differences:
+
+- `SS` with n+1 above 255 whose low eight bits name the last track (29)
+  plays track 29 here. The original compares the full n+1 when deciding to
+  omit TO, so it sends FROM 29 TO 30, which fails and stays silent.
+- Headless music repeats and the final end take effect at their exact
+  virtual time. The original applies them when the next handler epilogue
+  dispatches the MCI notification, so an `SR` in between can still read
+  the earlier count.
+- The original's `SP`, `SQ` and `SV` do nothing, and its `SV` query writes
+  0, when no wave device exists (`dword_430FEC`). The engine always acts
+  as if a device exists.
+- The original's `SV` query reads the device volume, which before any
+  effect is the first device's real volume. The engine reports its stored
+  gain, initially 0xFFFF on both sides.
+- The original's `SU` asks for milliseconds. A driver that answers in
+  another time format makes it report that value as milliseconds. The
+  engine always reports milliseconds.
