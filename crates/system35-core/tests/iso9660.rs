@@ -83,6 +83,23 @@ fn primary_names_keep_shift_jis_bytes_including_a_backslash_trail_byte() {
         b"\x83\x5cSA.ALD"
     );
 }
+
+#[test]
+fn file_views_validate_their_own_extent_even_with_a_reader_that_allows_past_eof_seeks() {
+    for (offset, length) in [(15, 2), (16, 1), (u64::MAX, 1)] {
+        assert!(matches!(
+            FileReader::new(Cursor::new([0; 16]), offset, length),
+            Err(Error::Bounds { .. })
+        ));
+    }
+    let mut last = FileReader::new(Cursor::new([7; 16]), 15, 1).unwrap();
+    let mut byte = [0];
+    last.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [7]);
+    assert_eq!(last.read(&mut byte).unwrap(), 0);
+    let mut empty = FileReader::new(Cursor::new([0; 16]), 16, 0).unwrap();
+    assert_eq!(empty.read(&mut byte).unwrap(), 0);
+}
 #[test]
 fn the_data_track_can_start_later_and_cannot_borrow_audio_sectors() {
     let image = fixture::image(&[(b"EXAMPLESA.ALD;1", b"x")], false);
