@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use system35_core::vm::save::{Store, WriteMode};
 
@@ -78,9 +78,19 @@ impl Store for Saves {
         fs::create_dir_all(&self.directory)?;
         let mut file = OpenOptions::new()
             .write(true)
-            .create(mode != WriteMode::Update)
-            .truncate(mode != WriteMode::KeepTail)
+            .create(true)
+            .truncate(mode == WriteMode::Replace)
             .open(self.path(slot)?)?;
+        file.write_all(bytes)?;
+        file.flush()
+    }
+    fn patch(&mut self, slot: u16, at: usize, bytes: &[u8]) -> io::Result<()> {
+        let mut file = OpenOptions::new().write(true).open(self.path(slot)?)?;
+        let at = at as u64;
+        if bytes.is_empty() {
+            return file.set_len(at);
+        }
+        file.seek(SeekFrom::Start(at))?;
         file.write_all(bytes)?;
         file.flush()
     }
@@ -162,11 +172,15 @@ mod tests {
         assert!(fixture.0.join("syntheticSA.ASD").is_file());
         saves.write(0, &[5], WriteMode::KeepTail).unwrap();
         assert_eq!(saves.read(0).unwrap(), [5, 2, 3, 4]);
-        saves.write(0, &[6], WriteMode::Update).unwrap();
-        assert_eq!(saves.read(0).unwrap(), [6]);
+        saves.patch(0, 2, &[6]).unwrap();
+        assert_eq!(saves.read(0).unwrap(), [5, 2, 6, 4]);
+        saves.patch(0, 5, &[8]).unwrap();
+        assert_eq!(saves.read(0).unwrap(), [5, 2, 6, 4, 0, 8]);
+        saves.patch(0, 1, &[]).unwrap();
+        assert_eq!(saves.read(0).unwrap(), [5]);
         saves.write(0, &[7], WriteMode::Replace).unwrap();
         assert_eq!(saves.read(0).unwrap(), [7]);
-        assert!(saves.write(1, &[], WriteMode::Update).is_err());
+        assert!(saves.patch(1, 0, &[]).is_err());
         assert!(!fixture.0.join("syntheticSB.ASD").exists());
         let time = saves.modified(0).unwrap();
         assert!(time[0] >= 2026);

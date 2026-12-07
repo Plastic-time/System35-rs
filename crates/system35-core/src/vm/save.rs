@@ -11,14 +11,15 @@ pub enum WriteMode {
     KeepTail,
     /// QC creates or replaces the destination with the source's entire file.
     Replace,
-    /// QP writes the resulting complete bytes of an already existing slot.
-    /// This also implements a zero-byte _hwrite's truncation at its seek point.
-    Update,
 }
 
 pub trait Store {
     fn read(&mut self, slot: u16) -> io::Result<Vec<u8>>;
     fn write(&mut self, slot: u16, bytes: &[u8], mode: WriteMode) -> io::Result<()>;
+    /// QP writes its bytes in place in an existing slot. A write past the
+    /// end extends the file; an empty write truncates it at `at`, like a
+    /// zero-byte _hwrite.
+    fn patch(&mut self, slot: u16, at: usize, bytes: &[u8]) -> io::Result<()>;
     fn modified(&mut self, slot: u16) -> io::Result<[u16; 6]>;
 }
 
@@ -51,9 +52,6 @@ impl Store for MemoryStore {
         )
     }
     fn write(&mut self, slot: u16, bytes: &[u8], mode: WriteMode) -> io::Result<()> {
-        if mode == WriteMode::Update && !self.entries.iter().any(|e| e.slot == slot) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
         if let Some(entry) = self.entries.iter_mut().find(|e| e.slot == slot) {
             if mode != WriteMode::KeepTail || bytes.len() >= entry.bytes.len() {
                 entry.bytes = copy(bytes)?;
@@ -69,6 +67,27 @@ impl Store for MemoryStore {
                 modified: self.time,
             });
         }
+        Ok(())
+    }
+    fn patch(&mut self, slot: u16, at: usize, bytes: &[u8]) -> io::Result<()> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.slot == slot)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let end = at + bytes.len();
+        if end > entry.bytes.len() {
+            entry
+                .bytes
+                .try_reserve_exact(end - entry.bytes.len())
+                .map_err(io::Error::other)?;
+            entry.bytes.resize(end, 0);
+        }
+        entry.bytes[at..end].copy_from_slice(bytes);
+        if bytes.is_empty() {
+            entry.bytes.truncate(at);
+        }
+        entry.modified = self.time;
         Ok(())
     }
     fn modified(&mut self, slot: u16) -> io::Result<[u16; 6]> {
@@ -341,10 +360,10 @@ impl Vm {
                     let write = opcode.bytes() == b"QP";
                     match self.transfer(&mut bytes, variable, count, write) {
                         Ok(_) if !write => status = 0,
-                        Ok(false) => status = 1,
-                        Ok(true) => match self
-                            .store(host, |store| store.write(slot, &bytes, WriteMode::Update))
-                        {
+                        Ok(None) => status = 1,
+                        Ok(Some(changed)) => match self.store(host, |store| {
+                            store.patch(slot, changed.start, &bytes[changed])
+                        }) {
                             Ok(()) => status = 1,
                             Err(e) => host.save_notice(&e.to_string()),
                         },
@@ -389,13 +408,15 @@ impl Vm {
     /// LP and QP follow the native 0x41A65B and 0x4241ED seeks. They read
     /// only the header fields and the bytes they transfer. A short file
     /// transfers the bytes still present; nothing else is validated.
+    /// A write returns the range of `bytes` it changed, empty after a
+    /// truncation.
     fn transfer(
         &mut self,
         bytes: &mut Vec<u8>,
         variable: u16,
         count: u16,
         write: bool,
-    ) -> Result<bool, ErrorKind> {
+    ) -> Result<Option<std::ops::Range<usize>>, ErrorKind> {
         let index = usize::from(variable);
         let alias = *self
             .memory
@@ -404,7 +425,7 @@ impl Vm {
             .ok_or(ErrorKind::Bounds("save variable"))?;
         let (file_at, memory_at, length, words) = if let Some(alias) = alias {
             let Some(data) = array_data(bytes, alias.array) else {
-                return Ok(false);
+                return Ok(None);
             };
             let offset = usize::from(
                 *self
@@ -414,7 +435,7 @@ impl Vm {
                     .ok_or(ErrorKind::Bounds("save array base"))?,
             ) + usize::from(alias.offset);
             let Some(file_at) = data.checked_add(offset) else {
-                return Ok(false);
+                return Ok(None);
             };
             (
                 file_at,
@@ -428,7 +449,7 @@ impl Vm {
         } else {
             let Some(file_at) = dword(bytes, 144).and_then(|b| b.checked_add(16 + index * 2))
             else {
-                return Ok(false);
+                return Ok(None);
             };
             (
                 file_at,
@@ -450,7 +471,7 @@ impl Vm {
                 words[at / 2] =
                     (words[at / 2] & !(255 << shift)) | (u16::from(bytes[file_at + i]) << shift);
             }
-            return Ok(false);
+            return Ok(None);
         }
         let end = file_at.saturating_add(length);
         if end > asd::MAX_BYTES {
@@ -470,7 +491,7 @@ impl Vm {
         if length == 0 {
             bytes.truncate(file_at);
         }
-        Ok(true)
+        Ok(Some(file_at..end))
     }
 
     pub(super) fn save_graphics_command(&mut self, opcode: Opcode, values: &[u16]) {
@@ -672,7 +693,10 @@ mod tests {
         let mut vm = Vm::new(100).unwrap();
         vm.offset = Some(32);
         let mut bytes = vm.save_bytes().unwrap();
-        assert!(vm.transfer(&mut bytes, 10, 0, true).unwrap());
+        assert_eq!(
+            vm.transfer(&mut bytes, 10, 0, true).unwrap(),
+            Some(292..292)
+        );
         assert_eq!(bytes.len(), 256 + 16 + 20);
         vm.memory.allocate(1, 4).unwrap();
         vm.memory.aliases[2] = Some(Alias {
@@ -682,7 +706,7 @@ mod tests {
         });
         let mut bytes = vm.save_bytes().unwrap();
         let old = bytes.clone();
-        assert!(!vm.transfer(&mut bytes, 2, 1, true).unwrap());
+        assert_eq!(vm.transfer(&mut bytes, 2, 1, true).unwrap(), None);
         assert_eq!(bytes, old);
     }
 }
