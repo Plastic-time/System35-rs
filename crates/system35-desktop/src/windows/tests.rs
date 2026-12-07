@@ -678,9 +678,9 @@ fn answer_dialog_owner(owner: usize, ids: Vec<i32>) -> std::thread::JoinHandle<V
                     // created its child controls. Wait for the actual button.
                     // SAFETY: the HWND was found on this test's GUI thread.
                     let mut button = unsafe { GetDlgItem(hwnd, id) };
-                    // A task-modal, ownerless MessageBox can expose its sole
-                    // OK button as IDCANCEL on subsequent calls on Windows.
-                    if button.is_null() && owner == 0 && id == IDOK {
+                    // A task-modal MessageBox can expose its sole OK button
+                    // as IDCANCEL, including when it has an explicit owner.
+                    if button.is_null() && id == IDOK {
                         // SAFETY: this is the same test-owned modal dialog.
                         button = unsafe { GetDlgItem(hwnd, IDCANCEL) };
                     }
