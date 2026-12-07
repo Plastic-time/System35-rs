@@ -279,11 +279,24 @@ impl Vm {
             };
         }
         host.command(opcode, &values[..operands.len()], None);
-        let live = if matches!(opcode.bytes(), b"SR" | b"SC" | b"SU") {
+        let live = if matches!(opcode.bytes(), b"SS" | b"SL" | b"SR" | b"SC" | b"SU" | b"ST") {
             host.audio_status()?
         } else {
             None
         };
+        if let Some(status) = live {
+            if let Some(music) = status.music {
+                // Consumption can trail the VM's clock by the queued output.
+                if self.audio.music == 0 {
+                    self.audio.music = music.physical_track.wrapping_sub(1);
+                }
+                self.audio.music_repeats = music.remaining_repeats.map_or(-1, i32::from);
+            } else if self.audio.music_voice.is_some() {
+                self.audio.music = 0;
+                self.audio.music_repeats = -1;
+                self.audio.music_voice = None;
+            }
+        }
         let source;
         let mut action = Action::Configure;
         let mut available = true;
@@ -294,7 +307,7 @@ impl Vm {
                 source = (music != 0).then_some(Source::Cd(((u32::from(music) + 1) & 255) as u16));
                 if music == self.audio.music {
                     action = Action::Stored;
-                    available = self.audio.music_voice.is_some();
+                    available = live.map_or(self.audio.music_voice.is_some(), |status| status.music.is_some());
                 } else {
                     self.audio.music_voice = None;
                     self.audio.music = music;
@@ -463,7 +476,7 @@ impl Vm {
                 source = self.audio.effect_voice.map(|voice| voice.source);
                 fade_ms = u32::from(values[0]) * 100;
                 action = Action::Fade;
-                if self.audio.effect_voice.is_some() {
+                if live.map_or(self.audio.effect_voice.is_some(), |status| status.effect_elapsed_ms.is_some()) {
                     self.audio
                         .trace(host, location, opcode, action, source, (fade_ms, true));
                     host.audio_wait(fade_ms)?;

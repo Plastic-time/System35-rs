@@ -327,3 +327,31 @@ fn live_queries_use_consumed_frames_and_preserve_the_requested_music_number() {
     assert_eq!((vm.variable(20).unwrap(), vm.variable(21).unwrap()), (1, 2));
     assert_eq!(vm.variable(30).unwrap(), 70000_u32 as u16);
 }
+
+#[test]
+fn a_consumed_voice_prevents_restart_while_output_trails_the_vm_clock() {
+    use system35_core::vm::audio::{LiveStatus, MusicStatus};
+    struct Live { clock: AudioHost, playing: bool }
+    impl Host for Live {
+        fn command(&mut self, _: Opcode, _: &[u16], _: Option<&[u8]>) {}
+        fn ticks(&self) -> u32 { self.clock.ticks() }
+        fn advance(&mut self, ms: u32) { self.clock.advance(ms); }
+        fn random(&mut self, _: u16) -> u16 { 1 }
+        fn audio_source(&mut self, source: Source) -> Result<Option<SourceInfo>, ErrorKind> { self.clock.audio_source(source) }
+        fn audio_trace(&mut self, trace: &Trace) {
+            if trace.action == Action::Play { self.playing = true; }
+            self.clock.audio_trace(trace);
+        }
+        fn audio_status(&mut self) -> Result<Option<LiveStatus>, ErrorKind> {
+            Ok(Some(LiveStatus { music: self.playing.then_some(MusicStatus { physical_track: 2, position_75hz: 0, remaining_repeats: Some(1) }), effect_elapsed_ms: None }))
+        }
+    }
+    let bytes = page(b"SL\x41\x7fSS\x41\x7fY\x43\x7f\x41\x7fSS\x41\x7fZZ\0");
+    let decoded = ExecutablePage::decode(&bytes).unwrap();
+    let mut vm = Vm::new(100).unwrap();
+    let mut host = Live { clock: AudioHost::default(), playing: false };
+    while vm.step(&decoded, &mut host).unwrap() != Event::Halt {}
+    assert_eq!(host.clock.loads, [Source::Cd(2)]);
+    let last = host.clock.traces.last().unwrap();
+    assert_eq!((last.action, last.available), (Action::Stored, true));
+}
