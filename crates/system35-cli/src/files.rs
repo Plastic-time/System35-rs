@@ -605,12 +605,16 @@ mod tests {
                     hashes.push((actual.len(), format!("{:x}", Sha256::digest(&actual))));
                 }
                 hashes.sort();
-                let manifest = include_str!("../tests/data/iso-hashes.txt");
-                let actual: String = hashes
-                    .iter()
-                    .map(|(size, hash)| format!("{size} {hash}\n"))
+                // A checkout may convert the manifest's line endings.
+                let manifest: Vec<_> = include_str!("../tests/data/iso-hashes.txt")
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
                     .collect();
-                assert_eq!(actual.trim(), manifest.trim());
+                let actual: Vec<_> = hashes
+                    .iter()
+                    .map(|(size, hash)| format!("{size} {hash}"))
+                    .collect();
+                assert_eq!(actual, manifest);
                 found += 1;
             }
         }
