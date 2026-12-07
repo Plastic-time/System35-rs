@@ -541,13 +541,24 @@ fn work(
                     if !matches!(event.action, Action::End | Action::Repeat) {
                         sink.event(&event)?;
                     }
+                    // Native SP/SQ close the previous effect before loading.
+                    // Rewind only queued frames, preserving the other voice.
+                    if matches!(event.action, Action::Play | Action::Stop | Action::Volume | Action::Fade)
+                        || (event.action == Action::Configure && event.command.bytes() == b"SL") {
+                        queued = sink.queued_frames()?;
+                        playhead = mixer.position.saturating_sub(queued);
+                        sink.reset()?;
+                        queued = 0;
+                        mixer.set_position(playhead);
+                        if event.action == Action::Play { mixer.apply(event, None)?; }
+                    }
                     let pcm = if matches!(event.action, Action::Play | Action::Preload)
                         && event.available
                     {
                         if let Some(source) = event.source {
                             if let Some((_, pcm)) = cache.iter().find(|(key, _)| *key == source) {
                                 Some(pcm.clone())
-                            } else if let Some(pcm) = loader(source)? {
+                            } else if let Some(pcm) = load_while_playing(loader, source, sink, &mut mixer, shared, stop)? {
                                 validate_pcm(&pcm)?;
                                 let pcm = Arc::new(pcm);
                                 if !matches!(source, Source::Cd(_)) && pcm.data.len() <= CACHE_BYTES
@@ -571,14 +582,10 @@ fn work(
                     } else {
                         None
                     };
-                    if matches!(
-                        event.action,
-                        Action::Play | Action::Stop | Action::Volume | Action::Fade
-                    ) || (event.action == Action::Configure && event.command.bytes() == b"SL")
-                    {
+                    if event.action == Action::Play {
                         queued = sink.queued_frames()?;
                         playhead = mixer.position.saturating_sub(queued);
-                        sink.reset()?;
+                        if queued != 0 { sink.reset()?; }
                         queued = 0;
                         mixer.set_position(playhead);
                         if !mixer.has_voices() {
@@ -588,9 +595,7 @@ fn work(
                                 mixer.position.max(elapsed.min(u128::from(u64::MAX)) as u64),
                             );
                         }
-                        if let Some(pcm) = &pcm
-                            && event.action == Action::Play
-                        {
+                        if let Some(pcm) = &pcm {
                             sink.source(&event, pcm)?;
                         }
                     }
@@ -602,21 +607,48 @@ fn work(
                 }
             }
         }
-        if mixer.has_voices() && queued < TARGET_QUEUED_FRAMES {
-            let count = (TARGET_QUEUED_FRAMES - queued).min(CHUNK_FRAMES as u64) as usize;
-            let before = mixer.position;
-            mixer.render(&mut output[..count]);
-            match sink.write(&output[..count]) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    // The sink took no frames. Re-render this exact range once
-                    // capacity is available; no samples are dropped.
-                    mixer.set_position(before);
-                    thread::sleep(Duration::from_millis(2));
-                }
-                Err(error) => return Err(error),
+        feed(sink, &mut mixer, queued, &mut output)?;
+    }
+    Ok(())
+}
+
+fn feed(sink: &mut dyn OutputSink, mixer: &mut Mixer, queued: u64, output: &mut [[i16; 2]; CHUNK_FRAMES]) -> io::Result<()> {
+    if mixer.has_voices() && queued < TARGET_QUEUED_FRAMES {
+        let count = (TARGET_QUEUED_FRAMES - queued).min(CHUNK_FRAMES as u64) as usize;
+        let before = mixer.position;
+        mixer.render(&mut output[..count]);
+        match sink.write(&output[..count]) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                mixer.set_position(before);
+                thread::sleep(Duration::from_millis(2));
             }
+            Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+/// Keep the unaffected voice supplied while synchronous source I/O completes.
+/// Requests stay ordered; a status barrier waits for the replacement to load.
+fn load_while_playing(loader: &mut Loader, source: Source, sink: &mut dyn OutputSink, mixer: &mut Mixer, shared: &Mutex<Shared>, stop: &AtomicBool) -> io::Result<Option<Pcm>> {
+    thread::scope(|scope| {
+        let loading = scope.spawn(move || loader(source));
+        let mut output = [[0; 2]; CHUNK_FRAMES];
+        while !loading.is_finished() {
+            if !stop.load(Ordering::Acquire) {
+                let queued = sink.queued_frames()?;
+                if queued > MAX_QUEUED_FRAMES { return Err(io::Error::new(io::ErrorKind::InvalidData, "audio sink queue exceeds half a second")); }
+                let playhead = mixer.position.saturating_sub(queued);
+                for (event, pcm) in mixer.notifications(playhead)? {
+                    sink.event(&event)?;
+                    if event.action == Action::Repeat && !matches!(event.source, Some(Source::Cd(_))) { sink.source(&event, &pcm)?; }
+                }
+                shared.lock().map_err(|_| io::Error::other("audio state lock poisoned"))?.snapshot = mixer.snapshot(playhead);
+                feed(sink, mixer, queued, &mut output)?;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        loading.join().map_err(|_| io::Error::other("audio source loader panicked"))?
+    })
 }
