@@ -155,6 +155,9 @@ impl Resources {
                 let Some(pcm) = self.pcm(source)? else {
                     return Ok(None);
                 };
+                // Effects are game data: an unplayable one is reported at its
+                // command, like a malformed one.
+                check_playable(pcm.metadata())?;
                 pcm.metadata()
             }
         };

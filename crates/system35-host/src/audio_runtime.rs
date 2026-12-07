@@ -533,11 +533,16 @@ fn is_music(event: &Trace) -> bool {
 /// The source formats this mixer plays. A loader checks a source's metadata
 /// here before reporting it available; the decoded PCM is checked again.
 pub fn check_playable(metadata: Metadata) -> io::Result<()> {
+    if metadata.frame_count == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source has no audio frames",
+        ));
+    }
     if metadata.sample_rate == 0
         || metadata.sample_rate > 192_000
         || !matches!(metadata.channels, 1 | 2)
         || !matches!(metadata.bits_per_sample, 8 | 16 | 24 | 32)
-        || metadata.frame_count == 0
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

@@ -209,6 +209,28 @@ fn an_unusable_music_file_is_silent_and_the_game_continues() {
 }
 
 #[test]
+fn an_empty_effect_is_reported_by_the_host_rather_than_the_vm() {
+    let fixture = Fixture::new(b"SP\x41\x7f\x41\x7fZZ\0");
+    let mut empty = wave();
+    empty.truncate(44);
+    empty[4..8].copy_from_slice(&36_u32.to_le_bytes());
+    empty[40..44].copy_from_slice(&0_u32.to_le_bytes());
+    fs::write(
+        fixture.0.join("syntheticWA.ALD"),
+        support::fixture(1, &[(b"empty.WAV", &empty)], &[(1, 1)], true),
+    )
+    .unwrap();
+    let output = run(&fixture.0, &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("source has no audio frames"), "{stderr}");
+    assert!(
+        stderr.contains("host unavailable: audio source"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn malformed_effect_fails_with_the_audio_diagnostic_and_vm_location() {
     let fixture = Fixture::new(b"SP\x41\x7f\x41\x7fZZ\0");
     fs::write(
